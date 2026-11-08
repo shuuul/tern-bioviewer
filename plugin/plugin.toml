@@ -1,0 +1,23 @@
+schema = 1
+id = "bioviewer"
+name = "BioViewer"
+version = "0.1.0"
+description = "Biological structures and EM maps: a Mol* viewer pane driven from a native block."
+icon = "box"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "viewer"
+title = "BioViewer"
+files = [
+  "*.pdb", "*.ent", "*.cif", "*.mmcif", "*.mcif",
+  "*.mrc", "*.map", "*.ccp4",
+  "*.sdf", "*.sd", "*.mol", "*.mol2", "*.pdbqt",
+  "*.cmm",
+  "*.pdb.gz", "*.ent.gz", "*.cif.gz", "*.mmcif.gz", "*.mcif.gz",
+  "*.mrc.gz", "*.map.gz", "*.ccp4.gz",
+  "*.sdf.gz", "*.sd.gz", "*.mol.gz", "*.mol2.gz", "*.pdbqt.gz",
+  "*.cmm.gz",
+]
+palette = true
