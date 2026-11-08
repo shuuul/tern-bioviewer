@@ -41,6 +41,32 @@ tern plugin link plugin  # live-reloads on `tern plugin reload bioviewer`
 Requires `node` on PATH. Exported images land in
 `<state>/plugin-data/bioviewer/exports/`.
 
+## Deploying the two halves
+
+A plugin has **two halves that live on different machines** (Tern
+architecture):
+
+| Half | File | Runs where | Install |
+| --- | --- | --- | --- |
+| host | `host.luau` | the daemon / pane machine | `tern plugin link plugin` (this machine) |
+| window | `window.luau` | **every window's own machine** | see below |
+
+When your Tern window attaches to a remote daemon (e.g. metacube via
+SSH), `tern open` routes run on the **window machine**, so `window.luau` must
+be in the Mac's plugins folder too. The host half stays on the daemon machine
+(that's where the files and the Mol* server are).
+
+On the Mac:
+
+```sh
+git clone git@github.com:shuuul/tern-bioviewer.git && cd tern-bioviewer
+./scripts/install-macos.sh        # copies plugin/ to ~/Library/Application Support/Tern/plugins/bioviewer
+```
+
+then reload (Preferences › Plugins, or `tern plugin reload bioviewer` from a
+session). The clone only needs `plugin/` — the viewer bundle and server stay
+on the daemon machine.
+
 ## Usage
 
 - Right-click / open any supported file — `.pdb .ent .cif .mmcif .mcif .mrc
@@ -52,7 +78,6 @@ Requires `node` on PATH. Exported images land in
   Enter loads; `o` opens the viewer pane; Esc clears.
 - "Open with › BioViewer" on a matching file opens the block without taking
   over the default.
-
 ## Dev
 
 ```sh
