@@ -19,7 +19,7 @@ elif [ -d ./plugin ]; then
 else
   TMP=$(mktemp -d)
   trap 'rm -rf "$TMP"' EXIT
-  REPO="${TERN_BIOVIEWER_REPO:-git@github.com:shuuul/tern-bioviewer.git}"
+  REPO="${TERN_BIOVIEWER_REPO:git@github.com:shuuul/tern-bioviewer.git}"
   git clone --depth 1 "$REPO" "$TMP/repo"
   SRC="$TMP/repo/plugin"
 fi
