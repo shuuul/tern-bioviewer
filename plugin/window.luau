@@ -41,8 +41,11 @@ local function claims(req: OpenRequest): boolean
 	return supported(name)
 end
 
-tern.route.open(function(req: OpenRequest, _cx: WindowCx): RouteDecision?
+tern.route.open(function(req: OpenRequest, cx: WindowCx): RouteDecision?
+	-- TODO debug: prove the handler sees the open at all.
+	tern.kv.set("last_route", string.format("%s %s %s", tostring(req.path), tostring(req.how), tostring(req.origin)))
 	if claims(req) then
+		cx:toast("info", "BioViewer claiming " .. tostring(req.path))
 		return { block = "bioviewer.viewer", args = { req.path } }
 	end
 	return nil
