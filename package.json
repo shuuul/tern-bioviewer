@@ -6,7 +6,8 @@
   "scripts": {
     "build": "node esbuild.js --production",
     "watch": "node esbuild.js --watch",
-    "serve": "node server/serve.mjs"
+    "serve": "node server/serve.mjs",
+    "test": "node --test server/*.test.mjs"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",

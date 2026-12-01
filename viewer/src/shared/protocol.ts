@@ -41,8 +41,8 @@ export type WebviewToExtensionMessage =
   | { command: "error"; error: string }
   | { command: "info"; info: string }
   | { command: "debug"; message: string }
-  | { command: "loadResult"; requestId: string; success: true }
-  | { command: "loadResult"; requestId: string; success: false; error: string }
+  | { command: "loadResult"; requestId: string; success: true; label?: string }
+  | { command: "loadResult"; requestId: string; success: false; error: string; label?: string }
   | { command: "saveFile"; requestId: string; filename: string; data: Uint8Array }
   | { command: "updateSettings"; settings: ViewerSettings }
   | { command: "openFiles" };

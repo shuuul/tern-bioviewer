@@ -1,98 +1,125 @@
 # BioViewer for Tern
 
-A [Tern](https://stencil.so/tern) plugin that brings the
-[BioViewer](https://github.com/shuuul/bioviewer) VS Code extension's molecular
-visualization to the terminal: PDB/mmCIF structures, EM density maps, small
-molecules and Chimera marker files, rendered by [Mol*](https://molstar.org/).
+A Tern plugin for molecular structures, EM density maps, small molecules and
+Chimera marker files, using Mol* and MolStudio.
+
+## Current support
+
+Structure and map files open in a native block that embeds the interactive
+MolStudio or classic Mol* page. The block runs on the file's machine; Tern draws
+the page in the window's web engine. On a remote host, Tern loads the page and
+its relative fetches through that host's link, so the viewer is rendered
+locally without a tunnel.
+
+Verified on Tern 0.9.41 (`efce075`), macOS window + Linux remote host:
+
+- A browser block on a remote session renders `file:///tmp/...` through the
+  window's loopback proxy (`http://127.0.0.1:<port>/...`), and the page's
+  JavaScript and WebGL run (`renderer=WebKit WebGL`).
+- The embedded `web` element uses the same page path for a program on a remote
+  host, so the block itself carries the viewer.
+
+Limits: the `web` element is at most 60% of the window's height (16:10), takes
+pointer input after a click, and idles after 30 seconds without focus (a click
+restores it). Tern 0.9.41's browser automation still cannot open or list a
+browser block on a remote pane (`not_found`; the `browser blocks` call does not
+expose a remote browser), so the plugin embeds the page instead of opening a
+full browser pane.
 
 ## Architecture
 
-Tern blocks draw native UI node trees — there is no WebGL in a block — so the
-viewer is split in three:
+- `plugin/host.luau` runs on the file's machine. It owns the native control block,
+  embeds the viewer page (`web`), queues loads, and polls viewer state.
+- `plugin/window.luau` routes supported files to the block and exposes the
+  palette commands.
+- `server/launch.mjs` starts a detached Node child, waits for readiness through
+  IPC, and returns its endpoint. It works on macOS and Linux without `setsid`.
+- `server/serve.mjs` binds to `127.0.0.1`, serves the viewer, streams files and
+  accepts commands/events. File access and APIs require a random token.
+- `viewer/` runs MolStudio (`/`) or the classic Mol* viewer (`/classic`).
 
-```
-plugin/ (Luau, in the session daemon)
-  window.luau  routes .pdb/.cif/.mrc/.sdf/.cmm(+ .gz) opens to the block
-  host.luau    the "BioViewer" block: status, object list, events, load input
-
-server/serve.mjs (Node ≥18, zero deps)
-  one process per machine: serves the viewer bundle, streams local files,
-  holds the command queue the block pushes to and the state it polls
-
-viewer/ (React + @molstudio/react + Mol*)
-  studio page (/)   — MolStudio objects list + inspector, like the VS Code UI
-  classic page (/classic) — Mol*'s own full viewer
-```
-
-The block spawns the server with `setsid` (it survives plugin reloads and
-daemon restarts), then `cx:open`s the viewer URL, which Tern turns into a
-browser pane. Loads queue on the server, so a file opened before the pane
-exists still lands.
+There is one shared server per machine. Opening another block replays its
+queued loads. Exported images save under the source machine's plugin data
+`exports/` directory.
 
 ## Install
 
+Requires Node >=18. Build and install the **complete bundle** on a Mac:
+
 ```sh
-cd tern-bioviewer
 npm install
-npm run build            # writes viewer/dist
-tern plugin link plugin  # live-reloads on `tern plugin reload bioviewer`
+npm run build
+./scripts/install-macos.sh
+tern plugin reload bioviewer
 ```
 
-Requires `node` on PATH. Exported images land in
-`<state>/plugin-data/bioviewer/exports/`.
+The installer copies the Luau entries, Node scripts and viewer assets to
+`~/Library/Application Support/Tern/plugins/bioviewer`. It records the real Node
+executable in `node.path`, so a GUI daemon does not depend on shell-only version
+manager configuration. Reinstall after removing or upgrading that Node runtime.
+`BIOVIEWER_NODE` can override the executable.
 
-## Deploying the two halves
-
-A plugin has **two halves that live on different machines** (Tern
-architecture):
-
-| Half | File | Runs where | Install |
-| --- | --- | --- | --- |
-| host | `host.luau` | the daemon / pane machine | `tern plugin link plugin` (this machine) |
-| window | `window.luau` | **every window's own machine** | see below |
-
-When your Tern window attaches to a remote daemon (e.g. metacube via
-SSH), `tern open` routes run on the **window machine**, so `window.luau` must
-be in the Mac's plugins folder too. The host half stays on the daemon machine
-(that's where the files and the Mol* server are).
-
-On the Mac:
+For development, link the checkout's plugin directory:
 
 ```sh
-git clone git@github.com:shuuul/tern-bioviewer.git && cd tern-bioviewer
-./scripts/install-macos.sh        # copies plugin/ to ~/Library/Application Support/Tern/plugins/bioviewer
+npm install
+npm run build
+node -p 'process.execPath' > plugin/node.path
+tern plugin link plugin
 ```
 
-then reload (Preferences › Plugins, or `tern plugin reload bioviewer` from a
-session). The clone only needs `plugin/` — the viewer bundle and server stay
-on the daemon machine.
+The host half runs on each source machine; the window half must also be installed
+on the machine displaying Tern. Remote rendering needs a host running Tern
+0.9.41 or later on macOS 14+ or Linux, with `access.toml` `forward` not
+`"off"` (the default is `"any"`). `TERN_BIOVIEWER_INSTALL_DIR` overrides the
+bundle destination when using the installer.
 
 ## Usage
 
-- Right-click / open any supported file — `.pdb .ent .cif .mmcif .mcif .mrc
-  .map .ccp4 .sdf .sd .mol .mol2 .pdbqt .cmm` (each also `.gz`) — it opens in
-  a BioViewer block. Preview and replace opens stay text.
-- Palette: **BioViewer: Open** for an empty block;
-  **BioViewer: Toggle structure files opening in BioViewer** switches routing.
-- In the block's input: a path, `pdb 6giq`, `af P69905`, `emdb 1832`.
-  Enter loads; `o` opens the viewer pane; Esc clears.
-- "Open with › BioViewer" on a matching file opens the block without taking
-  over the default.
-## Dev
+- Open `.pdb .ent .cif .mmcif .mcif .mrc .map .ccp4 .sdf .sd .mol .mol2
+  .pdbqt .cmm`, each optionally followed by `.gz`.
+- Preview, replace and line-specific opens stay text.
+- Palette: **BioViewer: Open** or **BioViewer: Toggle structure files opening in
+  BioViewer**.
+- The block accepts a path, `pdb 6giq`, `af P69905` or `emdb 1832`.
+- Enter loads; **Studio** and **Classic** switch the embedded page; **Reload**
+  reloads it; Esc clears the input.
+- **Open with > BioViewer** opens the native control block without taking over
+  the default file handler.
+- In a remote session, `tern open` typed in a remote shell can still be handled
+  by the remote daemon as a file block before the window route sees it; use the
+  Files pane, the palette, or **Open with > BioViewer** to open the block.
+
+Representation, color and opacity edits happen in the MolStudio panel. Click the
+embedded page once to give it the pointer and keyboard.
+
+## Transport CLI
+
+The standalone transport tools can be used without a Tern browser pane:
 
 ```sh
-./scripts/dev.sh         # rebuild + reload
-tern plugin types DIR    # tern.d.luau for luau-lsp; luau-analyze --defs works too
+printf '%s\n' '{"mode":"serve","dataDir":"/tmp/bioviewer"}' | node server/launch.mjs
 ```
 
-The viewer is testable without Tern: `BIOVIEWER_PORT=4877 node
-server/serve.mjs`, open `http://127.0.0.1:4877/`, then drive it with
-`POST /api/load` (`{"command":"loadFile","path":"...","loadCommand":"loadStructure","format":"mmcif","label":"x","isCompressed":false}`).
+The launcher prints one JSON object containing `port` and `token`. Send the token
+as `x-bioviewer-token` for `/api/*` and `/file`. A tunnel job takes
+`{"mode":"tunnel","target":"my-ssh-alias","port":12345,"token":"REMOTE_TOKEN","dataDir":"/tmp/bioviewer"}`
+on stdin. It verifies the remote authenticated endpoint before returning a local
+loopback endpoint, and honors OpenSSH configuration and ProxyJump. This transport
+was tested with a real remote file; the plugin itself no longer uses it, keeping
+it for standalone runs and hosts running an older Tern without remote `web` page
+loading.
 
-## Known gaps vs the VS Code extension
+## Development checks
 
-- The block shows the object list and event log; per-object
-  representation/color/opacity edits happen in the MolStudio panel for now.
-- `tern serve`/`tern shot` (headless) don't load real plugins, so block-level
-  testing needs a real window.
-- Exported files save to the plugin data dir rather than prompting a dialog.
+```sh
+npm test
+npx tsc -p viewer/tsconfig.json
+npm run build
+./scripts/dev.sh
+```
+
+`npm test` covers detached startup, token gates, file bytes, command delivery,
+object-state replacement, exports and SSH failure handling. Actual plugin and
+WebGL verification requires a real Tern window; headless scenarios do not prove
+that the interactive page rendered.

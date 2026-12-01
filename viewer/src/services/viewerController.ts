@@ -34,9 +34,9 @@ export class ViewerController {
         try {
           const info = await this.load(message);
           this.report({ command: "info", info });
-          this.report({ command: "loadResult", requestId: message.requestId, success: true });
+          this.report({ command: "loadResult", requestId: message.requestId, success: true, label: "accession" in message ? message.accession : message.label });
         } catch (error) {
-          this.report({ command: "loadResult", requestId: message.requestId, success: false, error: getErrorMessage(error) });
+          this.report({ command: "loadResult", requestId: message.requestId, success: false, error: getErrorMessage(error), label: "accession" in message ? message.accession : message.label });
         }
       }
     } finally {
@@ -75,6 +75,7 @@ export class ViewerController {
         return this.withContext(`markers ${message.label}`, () => this.loadMarkers(message));
     }
   }
+
 
   private async withContext<T>(what: string, run: () => Promise<T>): Promise<T> {
     try {

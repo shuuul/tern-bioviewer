@@ -2,7 +2,6 @@
 -- The window half: supported structure/map/marker files open in the
 -- BioViewer block instead of the text editor, and palette commands expose
 -- the same entry points the VS Code extension had.
-
 local FORMATS: { [string]: boolean } = {
 	pdb = true, ent = true, cif = true, mmcif = true, mcif = true,
 	mrc = true, map = true, ccp4 = true,
@@ -41,11 +40,8 @@ local function claims(req: OpenRequest): boolean
 	return supported(name)
 end
 
-tern.route.open(function(req: OpenRequest, cx: WindowCx): RouteDecision?
-	-- TODO debug: prove the handler sees the open at all.
-	tern.kv.set("last_route", string.format("%s %s %s", tostring(req.path), tostring(req.how), tostring(req.origin)))
+tern.route.open(function(req: OpenRequest, _cx: WindowCx): RouteDecision?
 	if claims(req) then
-		cx:toast("info", "BioViewer claiming " .. tostring(req.path))
 		return { block = "bioviewer.viewer", args = { req.path } }
 	end
 	return nil

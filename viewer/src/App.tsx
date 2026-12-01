@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { Studio } from "@molstudio/react";
 import type { ViewerSettings } from "./shared/protocol";
-import { useTheme } from "./hooks/useTheme";
+import { apiFetch } from "./shared/token";
 import type { ServerBridge } from "./services/bridge";
+import { useTheme } from "./hooks/useTheme";
 
 export function App({ bridge }: { bridge: ServerBridge }) {
   const theme = useTheme();
   const [settings, setSettings] = useState<ViewerSettings>({ customColors: [], locale: null });
 
   useEffect(() => {
-    void fetch("/api/event", {
+    void apiFetch("/api/event", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ command: "updateSettings", settings }),

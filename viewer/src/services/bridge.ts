@@ -1,5 +1,6 @@
 import type { SaveFile } from "@molstudio/react";
 import type { WebviewToExtensionMessage } from "../shared/protocol";
+import { apiFetch } from "../shared/token";
 import { getErrorMessage } from "../shared/errors";
 import { ViewerController, type ViewerBackend } from "./viewerController";
 
@@ -46,7 +47,7 @@ export class ServerBridge {
   /** MolStudio's export hook: the bytes are POSTed home and written to disk. */
   saveFile: SaveFile = async (file, filename) => {
     const data = await file.arrayBuffer();
-    const res = await fetch("/api/save", {
+    const res = await apiFetch("/api/save", {
       method: "POST",
       headers: { "x-file-name": encodeURIComponent(filename), "content-type": "application/octet-stream" },
       body: data,
@@ -61,7 +62,7 @@ export class ServerBridge {
 
   /** Reports the snapshot's object list so the block can show it. */
   postObjects(objects: unknown[]): void {
-    void fetch("/api/event", {
+    void apiFetch("/api/event", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ command: "objects", objects }),
@@ -71,7 +72,7 @@ export class ServerBridge {
   private async poll(): Promise<void> {
     while (!this.stopped) {
       try {
-        const res = await fetch(`/api/cmd?after=${this.lastSeq}`);
+        const res = await apiFetch(`/api/cmd?after=${this.lastSeq}`);
         if (!res.ok) break;
         const { cmd } = (await res.json()) as {
           cmd: { seq: number; command: string; load?: Record<string, unknown> } | null;
@@ -103,7 +104,7 @@ export class ServerBridge {
   /** Turns a server-side path into the same FileLoad the VS Code extension built. */
   private async loadFromPath(req: PathLoad): Promise<void> {
     try {
-      const res = await fetch(`/file?path=${encodeURIComponent(req.path)}`);
+      const res = await apiFetch(`/file?path=${encodeURIComponent(req.path)}`);
       if (!res.ok) throw new Error(`Cannot read ${req.path} (${res.status})`);
       const data = new Uint8Array(await res.arrayBuffer());
       this.controller?.enqueue({
@@ -126,7 +127,7 @@ export class ServerBridge {
 
   private post(message: WebviewToExtensionMessage | Record<string, unknown>): void {
     const body = { ...(message as Record<string, unknown>), page: this.page };
-    void fetch("/api/event", {
+    void apiFetch("/api/event", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),

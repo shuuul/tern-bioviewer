@@ -1,35 +1,21 @@
 #!/bin/sh
-# Install the BioViewer plugin's window half on a Mac running Tern.
-#
-# The window half (routes, palette commands) runs from the window machine's
-# own plugins folder — see tern's architecture docs. Run this on the Mac:
-#
-#   curl -fsSL https://raw.githubusercontent.com/shuuul/tern-bioviewer/main/scripts/install-macos.sh | sh
-#
-# or from a clone:  ./scripts/install-macos.sh
-set -e
+# Install a complete, relocatable BioViewer bundle from this checkout.
+set -eu
 
-PLUGINS="$HOME/Library/Application Support/Tern/plugins"
-DEST="$PLUGINS/bioviewer"
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+DEST=${TERN_BIOVIEWER_INSTALL_DIR:-"$HOME/Library/Application Support/Tern/plugins/bioviewer"}
 
-if [ -d "$(dirname "$0")/../plugin" ]; then
-  SRC="$(cd "$(dirname "$0")/../plugin" && pwd)"
-elif [ -d ./plugin ]; then
-  SRC="$(cd ./plugin && pwd)"
-else
-  TMP=$(mktemp -d)
-  trap 'rm -rf "$TMP"' EXIT
-  REPO="${TERN_BIOVIEWER_REPO:git@github.com:shuuul/tern-bioviewer.git}"
-  git clone --depth 1 "$REPO" "$TMP/repo"
-  SRC="$TMP/repo/plugin"
+if [ ! -f "$ROOT/viewer/dist/index.html" ]; then
+  echo "Build the viewer first: npm install && npm run build" >&2
+  exit 1
 fi
 
-mkdir -p "$PLUGINS"
-# A linked or copied package at DEST: replace it wholesale.
-rm -rf "$DEST"
-mkdir -p "$DEST"
-cp "$SRC/plugin.toml" "$SRC/host.luau" "$SRC/window.luau" "$DEST/"
+mkdir -p "$DEST/server" "$DEST/viewer/dist"
+cp "$ROOT/plugin/plugin.toml" "$ROOT"/plugin/*.luau "$DEST/"
+cp "$ROOT/server/serve.mjs" "$ROOT/server/launch.mjs" "$ROOT/server/tunnel.mjs" "$DEST/server/"
+cp -R "$ROOT/viewer/dist/." "$DEST/viewer/dist/"
+# Resolve version-manager shims now; GUI daemons may not have their config.
+node -p 'process.execPath' > "$DEST/node.path"
 
-echo "installed → $DEST"
-echo "Reload in Tern: Preferences › Plugins › bioviewer › Reload, or from any"
-echo "session: tern plugin reload bioviewer"
+printf 'Installed BioViewer → %s\n' "$DEST"
+printf 'Reload with: tern plugin reload bioviewer\n'

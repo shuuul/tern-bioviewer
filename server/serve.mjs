@@ -13,20 +13,32 @@
 //   POST /api/save    → viewer posts image bytes; written under the save dir
 //   GET  /api/state   → block polls: viewer state + loaded objects + events
 //
-// Everything is localhost HTTP: no deps, no websockets. The viewer polls
-// /api/cmd with a 30 s long-poll, so commands land fast without a socket.
+// Loopback only, no deps, no websockets: remote access goes through
+// server/tunnel.mjs (ssh -W), so the listener never needs to leave the
+// machine, and the viewer polls /api/cmd with a 30 s long-poll so commands
+// land fast without a socket. When spawned by server/launch.mjs it reports
+// {port, token} over IPC; it never logs the token.
 
 import { createServer } from "node:http";
 import { createReadStream, statSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { extname, basename, resolve, join } from "node:path";
 import { homedir } from "node:os";
-
-const DIST = resolve(new URL("../viewer/dist", import.meta.url).pathname);
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+const DIST = resolve(fileURLToPath(new URL("../viewer/dist", import.meta.url)));
 const SAVE_DIR =
   process.env.BIOVIEWER_SAVE_DIR ||
   join(process.env.TERN_PLUGIN_DATA || join(homedir(), ".local/state/tern/plugin-data/bioviewer"), "exports");
 const PORT = Number(process.env.BIOVIEWER_PORT || 0); // 0: pick a free port
+// /api/* and /file mutate state or read arbitrary local files, so the token
+// keeps them private even though the port is loopback: pages on other
+// origins can't guess it. BIOVIEWER_TOKEN is for `npm run serve` dev runs;
+// launched instances always get a fresh one, passed back over IPC.
+const TOKEN = process.env.BIOVIEWER_TOKEN || randomBytes(16).toString("hex");
 
+function authorized(req, url) {
+  return url.searchParams.get("token") === TOKEN || req.headers["x-bioviewer-token"] === TOKEN;
+}
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -45,6 +57,9 @@ const queue = [];
 /** @type {((cmd:object)=>void)[]} */
 const waiters = [];
 let seq = 0;
+
+/** requestId → human label, so loadResult can log what actually loaded. */
+const labels = new Map();
 
 function enqueue(body) {
   const cmd = { seq: ++seq, ...body };
@@ -83,15 +98,20 @@ function report(level, text) {
 }
 
 function readBody(req) {
-  const { promise, resolve, reject } = Promise.withResolvers();
-  const chunks = [];
-  req.on("data", (c) => {
-    chunks.push(c);
-    if (Buffer.concat(chunks).length > 512 * 1024 * 1024) req.destroy();
+  return new Promise((resolvePromise, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    req.on("data", (c) => {
+      bytes += c.length;
+      if (bytes > 512 * 1024 * 1024) {
+        req.destroy(new Error("request body too large"));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => resolvePromise(Buffer.concat(chunks)));
+    req.on("error", reject);
   });
-  req.on("end", () => resolve(Buffer.concat(chunks)));
-  req.on("error", reject);
-  return promise;
 }
 
 function json(res, code, obj) {
@@ -115,6 +135,10 @@ const server = createServer(async (req, res) => {
       const file = join(DIST, decodeURIComponent(path));
       if (!file.startsWith(DIST)) return json(res, 403, { error: "bad path" });
       return sendFile(res, file);
+    }
+
+    if ((path === "/file" || path.startsWith("/api/")) && !authorized(req, url)) {
+      return json(res, 403, { error: "bad token" });
     }
 
     // ---- local file bytes for the viewer ----
@@ -153,8 +177,12 @@ const server = createServer(async (req, res) => {
         load.command = load.loadCommand;
         delete load.loadCommand;
       }
+      const label = body.label || body.accession || body.path || "load";
+      if (typeof load.requestId !== "string" || !load.requestId) load.requestId = `srv-${seq + 1}`;
+      labels.set(load.requestId, label);
+      if (labels.size > 100) labels.delete(labels.keys().next().value);
       enqueue({ command: "load", load });
-      report("info", `queued: ${body.label || body.accession || body.path || "load"}`);
+      report("info", `queued: ${label}`);
       return json(res, 200, { ok: true });
     }
     if (req.method === "POST" && path === "/api/event") {
@@ -181,27 +209,26 @@ const server = createServer(async (req, res) => {
 function applyEvent(ev) {
   switch (ev.command) {
     case "ready":
-    case "loadResult":
+      state.ready = true;
+      if (typeof ev.page === "string") state.page = ev.page;
+      report("info", `viewer ready (${state.page || "?"})`);
+      break;
+    case "loadResult": {
+      if (typeof ev.page === "string") state.page = ev.page;
+      const label = ev.label || labels.get(ev.requestId);
       if (ev.success) {
         state.lastError = null;
-        report("info", `loaded: ${ev.label || "?"}`);
+        report("info", `loaded: ${label || "?"}`);
       } else {
         state.lastError = ev.error;
-        report("error", `load failed${ev.label ? ` (${ev.label})` : ""}: ${ev.error}`);
+        report("error", `load failed${label ? ` (${label})` : ""}: ${ev.error}`);
       }
+      labels.delete(ev.requestId);
       break;
-    case "busy":
-      state.busy = !!ev.busy;
-      break;
+    }
     case "objects":
+      // Full replacement: the viewer posts its whole snapshot object list.
       state.objects = Array.isArray(ev.objects) ? ev.objects : [];
-      break;
-    case "loadResult":
-      if (ev.success) report("info", `loaded: ${ev.label || "?"}`);
-      else {
-        state.lastError = ev.error;
-        report("error", `load failed${ev.label ? ` (${ev.label})` : ""}: ${ev.error}`);
-      }
       break;
     case "error":
       state.lastError = ev.error;
@@ -227,8 +254,22 @@ function sendFile(res, file, mime) {
   createReadStream(file).pipe(res);
 }
 
+// Everything binds loopback only; remote panes come in through the SSH
+// tunnel, which terminates on this machine's loopback anyway.
+server.on("error", (err) => {
+  console.error(`bioviewer-server: cannot bind 127.0.0.1:${PORT}: ${err?.message || err}`);
+  process.exit(1);
+});
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.on(sig, () => {
+    server.close();
+    process.exit(0);
+  });
+}
 server.listen(PORT, "127.0.0.1", () => {
   const { port } = server.address();
-  // The plugin reads this line to learn the port.
-  console.log(`bioviewer-server listening on ${port}`);
+  // The launcher waits for this IPC line; standalone runs get a plain log.
+  // The token goes over IPC/env only — never into the log file.
+  if (process.send) process.send({ ready: true, port, token: TOKEN });
+  console.log(`bioviewer-server listening on 127.0.0.1 port ${port}`);
 });

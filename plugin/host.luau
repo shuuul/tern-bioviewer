@@ -11,8 +11,8 @@
 
 local ui = tern.ui
 
-local SERVER = tern.plugin.dir .. "/../server/serve.mjs"
-local KV_PORT = "server_port"
+local runtime = require("./runtime")
+local KV_PORT = "server_endpoint_v2" -- JSON: {port, token}; loopback only
 local POLL_MS = 3000
 
 -- Same table as window.luau's FORMATS; keep them in sync.
@@ -50,16 +50,17 @@ end
 type State = {
 	cx: BlockCx,
 	port: number?,
+	token: string?, -- server auth token for /api/* and /file
 	status: string, -- "starting" | "up" | "down"
 	ready: boolean,
-	page: string?,
+	viewerPage: string, -- "studio" | "classic", shown in the embedded web view
+	nonce: number, -- bumped to reload the embedded page
 	objects: { any },
 	events: { any },
 	files: { any },
 	draft: string,
 	cursor: number,
 }
-
 -- UTF-16-aware splice for the native `edit` events (offsets are UTF-16).
 local function u16offset(text: string, u16: number): number
 	local i, count = 1, 0
@@ -89,7 +90,12 @@ local function api(state: State, path: string, opts: { [string]: any }?, cb: (Fe
 	if state.port == nil then
 		return
 	end
-	tern.fetch("http://127.0.0.1:" .. state.port .. path, opts or {}, function(r)
+	-- The daemon always dials loopback; only the pane URL uses the LAN addr.
+	local o = opts or {}
+	local headers = o.headers or {}
+	headers["x-bioviewer-token"] = state.token or ""
+	o.headers = headers
+	tern.fetch("http://127.0.0.1:" .. state.port .. path, o, function(r)
 		if paneAlive(state.cx.pane) then
 			cb(r)
 		end
@@ -131,51 +137,39 @@ local function trackFile(state: State, path: string)
 	table.insert(state.files, { path = path, label = basename(path) })
 end
 
-local function openViewer(state: State)
-	if state.port ~= nil then
-		state.cx:open("http://127.0.0.1:" .. state.port .. "/")
+-- The embedded viewer page. Tern draws it in the window's web engine; for a
+-- program on a remote host it loads this loopback address through that host,
+-- so the page and its relative fetches never leave the source machine's link.
+local function viewerUrl(state: State): string?
+	local port, token = state.port, state.token
+	if port == nil or token == nil then
+		return nil
 	end
+	local path = if state.viewerPage == "classic" then "/classic" else "/"
+	return "http://127.0.0.1:" .. tostring(port) .. path .. "?token=" .. token .. "&reload=" .. tostring(state.nonce)
 end
 
--- The server spawn: detached, its log file carries the chosen port.
 local function startServer(state: State)
 	state.status = "starting"
-	local log = tern.plugin.data .. "/server.log"
-	tern.fs.mkdir(tern.plugin.data)
-	tern.fs.write(log, "")
-	tern.process.run({
-		"sh", "-c",
-		"setsid node " .. SERVER .. " >> " .. log .. " 2>&1 < /dev/null &",
-	}, function(r)
+	runtime.launch({ mode = "serve" }, function(r)
 		if not paneAlive(state.cx.pane) then
 			return
 		end
 		if r.status ~= 0 then
 			state.status = "down"
 			state.cx:toast("error", "Could not start the viewer server", r.stderr)
-			state.cx:render()
-			return
+		else
+			local endpoint = tern.json.decode(r.stdout)
+			state.port = endpoint.port
+			state.token = endpoint.token
+			state.status = "up"
+			state.nonce += 1
+			tern.kv.set(KV_PORT, tern.json.encode(endpoint))
+			for _, f in state.files do
+				queueFile(state, f.path)
+			end
 		end
-		-- The server picks a free port and prints it; give it a moment.
-		tern.timer(800, function()
-			if not paneAlive(state.cx.pane) then
-				return
-			end
-			local text = tern.fs.read(log)
-			local port = tonumber(string.match(text or "", "listening on (%d+)"))
-			if port then
-				state.port = port
-				state.status = "up"
-				tern.kv.set(KV_PORT, port)
-				openViewer(state)
-				for _, f in state.files do
-					queueFile(state, f.path)
-				end
-			else
-				state.status = "down"
-			end
-			state.cx:render()
-		end)
+		state.cx:render()
 	end)
 end
 
@@ -225,7 +219,6 @@ local function poll(state: State)
 			local s = tern.json.decode(r.body)
 			state.status = "up"
 			state.ready = s.ready == true
-			state.page = s.page
 			state.objects = s.objects or {}
 			state.events = s.events or {}
 		end
@@ -245,12 +238,17 @@ local viewer: BlockDef<State> = {
 	features = { "edit" },
 
 	init = function(cx, args, saved)
+		local viewerPage = "studio"
+		if type(saved) == "table" and saved.page == "classic" then
+			viewerPage = "classic"
+		end
 		local state: State = {
 			cx = cx,
 			port = nil,
 			status = "down",
 			ready = false,
-			page = nil,
+			viewerPage = viewerPage,
+			nonce = 0,
 			objects = {},
 			events = {},
 			files = {},
@@ -270,19 +268,19 @@ local viewer: BlockDef<State> = {
 			end
 		end
 
-		-- Reuse a server that survived a block restart (plugin reload,
-		-- daemon restart): the port is in kv, a ping decides.
-		local port = tonumber(tern.kv.get(KV_PORT))
-		if port then
-			state.port = port
+		-- Reuse a live loopback server after plugin or daemon reload.
+		local kv = tern.kv.get(KV_PORT)
+		local reused = type(kv) == "string" and tern.json.decode(kv) or nil
+		if type(reused) == "table" and type(reused.port) == "number" and type(reused.token) == "string" then
+			state.port = reused.port
+			state.token = reused.token
 			state.status = "starting"
-			tern.fetch("http://127.0.0.1:" .. port .. "/api/ping", { timeout_ms = 2000 }, function(r)
+			api(state, "/api/ping", { timeout_ms = 2000 }, function(r)
 				if not paneAlive(cx.pane) then
 					return
 				end
 				if r.error == nil and r.status == 200 then
 					state.status = "up"
-					openViewer(state)
 					for _, f in state.files do
 						queueFile(state, f.path)
 					end
@@ -306,7 +304,7 @@ local viewer: BlockDef<State> = {
 		for _, f in state.files do
 			table.insert(files, { path = f.path, label = f.label })
 		end
-		return { files = files }
+		return { files = files, page = state.viewerPage }
 	end,
 
 	title = function(state)
@@ -325,10 +323,6 @@ local viewer: BlockDef<State> = {
 			state.draft, state.cursor = "", 0
 			return true
 		end
-		if key.name == "o" then
-			openViewer(state)
-			return true
-		end
 		return false
 	end,
 
@@ -337,14 +331,16 @@ local viewer: BlockDef<State> = {
 			state.draft = splice16(state.draft, ev.from or 0, ev.to or 0, ev.text or "")
 			state.cursor = ev.cursor or 0
 		elseif ev.ev == "action" then
-			if ev.act == "open_viewer" then
-				openViewer(state)
+			if ev.act == "studio" then
+				state.viewerPage = "studio"
+				state.nonce += 1
+			elseif ev.act == "classic" then
+				state.viewerPage = "classic"
+				state.nonce += 1
+			elseif ev.act == "reload" then
+				state.nonce += 1
 			elseif ev.act == "restart" then
 				startServer(state)
-			elseif ev.act == "classic" then
-				if state.port then
-					state.cx:open("http://127.0.0.1:" .. state.port .. "/classic")
-				end
 			elseif ev.act == "submit" then
 				submit(state)
 			end
@@ -367,10 +363,24 @@ local viewer: BlockDef<State> = {
 			ui.text({ ui.span("BioViewer", "strong") }),
 			ui.badge(statusText, statusTone),
 			ui.node("col", { grow = 1 }),
-			btn("Open viewer", "open_viewer", "primary"),
-			btn("Classic", "classic", "quiet"),
+			btn("Studio", "studio", if state.viewerPage == "studio" then "primary" else "quiet"),
+			btn("Classic", "classic", if state.viewerPage == "classic" then "primary" else "quiet"),
+			btn("Reload", "reload", "quiet"),
 			btn("Restart server", "restart", "quiet"),
 		}))
+
+		-- The viewer itself. Tern renders this page in the window's web engine;
+		-- on a remote host the loopback URL and every relative fetch load from
+		-- the source machine over its link.
+		local url = viewerUrl(state)
+		if url ~= nil and state.status ~= "down" then
+			table.insert(children, ui.node("web", {
+				key = "viewer-" .. state.viewerPage .. "-" .. tostring(state.port) .. "-" .. tostring(state.nonce),
+				url = url,
+				title = "BioViewer viewer",
+				h = "45vh",
+			}))
+		end
 
 		-- Objects the viewer reports, or the files queued for it.
 		if #state.objects > 0 then
@@ -430,7 +440,7 @@ local viewer: BlockDef<State> = {
 					}),
 					btn("Load", "submit", "primary"),
 				}),
-				ui.text({ ui.span("Enter loads · o opens the viewer pane · Esc clears", "muted") }),
+				ui.text({ ui.span("Enter loads · Studio/Classic switch the viewer · Esc clears", "muted") }),
 			}),
 		}
 	end,
