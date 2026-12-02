@@ -4,12 +4,25 @@ BioViewer opens structure, EM density, small molecule, and Chimera marker files
 in an embedded MolStudio preview. Tern keeps the preview beside your work and
 renders it in the window's WebView.
 
+![The 6GIQ structure in MolStudio, filling a zoomed Tern pane beside the Files tree](docs/screenshots/tern-preview.jpeg)
+
+## Key features
+
+- **File previews** open in a Tern pane and resize with it. MolStudio provides
+  controls for representations, colors, opacity, and image exports.
+- **Remote files** are served from their source host and rendered in the local
+  Tern window. Large files are compressed in transit.
+- **Agent access** lets a terminal agent or Carly open a specific file.
+
 ## Open a file
 
 Open the file from Tern's Files pane, or choose **Open with BioViewer** from its
-context menu. Supported extensions are `.pdb .ent .cif .mmcif .mcif .mrc .map
-.ccp4 .sdf .sd .mol .mol2 .pdbqt .cmm`, optionally followed by `.gz`. Tern's
-text preview, replace, and line-specific opens keep their usual behavior.
+context menu. To expand the preview across the tab, focus its block and use
+Tern's **Zoom block** shortcut (`Shift+Cmd+Enter` on macOS). If the WebView has
+keyboard focus, press `Esc` first. Tern's text preview, replace, and
+line-specific opens keep their usual behavior.
+
+### Open from an agent
 
 An agent running inside the Tern session can use `tern open "/absolute/path.mrc"`.
 Run the command in a pane on the file's host with a desktop window showing that
@@ -25,6 +38,17 @@ return await(plugins.bioviewer.open_file("/absolute/path.mrc"))
 
 Carly returns the preview pane ID. Switch to the host that owns the file before
 calling the export.
+
+## Supported formats
+
+| Type | Extensions |
+| --- | --- |
+| Structures | `.pdb`, `.ent`, `.cif`, `.mmcif`, `.mcif` |
+| Density maps | `.mrc`, `.map`, `.ccp4` |
+| Small molecules | `.sdf`, `.sd`, `.mol`, `.mol2`, `.pdbqt` |
+| Chimera markers | `.cmm` |
+
+All listed formats also accept a `.gz` suffix.
 
 ## Remote files
 

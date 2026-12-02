@@ -1,3 +1,22 @@
-[data-surface="plugin.bioviewer.viewer"] .sf-web-cap {
+.sf-main[data-role="bioviewer.preview"],
+.sf-main[data-role="bioviewer.preview"] > .sf-web {
+  display: flex;
+  flex-direction: column;
+}
+
+.sf-main[data-role="bioviewer.preview"] > .sf-web {
+  flex: 1;
+  min-height: 0;
+}
+
+/* A preview owns its pane, so it can grow beyond a transcript embed. */
+.sf-main[data-role="bioviewer.preview"] .sf-web-box {
+  flex: 1;
+  height: auto !important;
+  max-height: none !important;
+}
+
+.sf-main[data-role="bioviewer.preview"] .sf-web-sizer,
+.sf-main[data-role="bioviewer.preview"] .sf-web-cap {
   display: none;
 }

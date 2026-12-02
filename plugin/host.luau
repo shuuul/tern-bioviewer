@@ -71,12 +71,10 @@ local viewer: BlockDef<Preview> = {
 	view = function(state)
 		if state.port and state.token then
 			return {
-				main = ui.col({ ui.node("web", {
+				main = ui.node("col", { role = "bioviewer.preview" }, { ui.node("web", {
 					key = "viewer",
 					url = "http://127.0.0.1:" .. state.port .. "/?token=" .. state.token,
 					title = "BioViewer",
-					w = "720px",
-					h = "220px",
 				}) }),
 			}
 		end
