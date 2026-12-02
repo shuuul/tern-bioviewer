@@ -59,16 +59,34 @@ streams gzip at level 1 for uncompressed files of at least 1 MiB, including
 local previews. Smaller files and existing gzip files are sent unchanged.
 The local WebView inflates the payload before MolStudio loads it.
 
-Tern 0.9.41 or later is required on macOS 14+ or Linux. Remote forwarding must
-be allowed by the host's `access.toml`. Tern activates pointer input after a
-click in the preview and suspends an unfocused WebView after 30 seconds. Click
-it again to resume. MolStudio exports are saved to `exports/` in the source
-host's BioViewer plugin-data directory.
+Remote forwarding must be allowed by the host's `access.toml`. Tern activates
+pointer input after a click in the preview and suspends an unfocused WebView
+after 30 seconds. Click it again to resume. MolStudio exports are saved to
+`exports/` in the source host's BioViewer plugin-data directory.
 
-## Install
+## Installation
 
-Requires Node 18 or later. Build the bundle, then install it into the active
-Tern plugin directory on each machine:
+Use Tern 0.9.41 or later and Node.js 24 or later. BioViewer has been tested
+with a macOS 14+ desktop client and macOS and Linux source hosts. Install the
+same release on the desktop and on each remote source host you want to preview.
+
+### Install a release
+
+Download `bioviewer.tar.gz` from the [GitHub releases](https://github.com/shuuul/tern-bioviewer/releases).
+In a shell on each machine that needs the plugin, run:
+
+```sh
+tar -xzf bioviewer.tar.gz
+node -p 'process.execPath' > bioviewer/node.path
+tern plugin install ./bioviewer
+```
+
+The archive includes the Node service and built WebView. For upgrades, add
+`--force` to the install command. The `node.path` file records that machine's
+Node executable for the Tern daemon. Refresh it if the executable moves, or
+set `BIOVIEWER_NODE` in the daemon's environment.
+
+### Build from source
 
 ```sh
 npm ci
@@ -77,9 +95,7 @@ TERN_BIOVIEWER_INSTALL_DIR="$(tern plugin dir)/bioviewer" ./scripts/install-maco
 tern plugin reload bioviewer
 ```
 
-The installer also works on Linux with the explicit destination above. It
-records the current Node executable in `node.path` for the GUI daemon.
-Reinstall if the executable moves, or set `BIOVIEWER_NODE` to override it.
+The source installer also works on Linux with the explicit destination above.
 
 For development, link the plugin directory instead of copying the bundle:
 
@@ -94,9 +110,24 @@ tern plugin link plugin
 
 ```sh
 npm test
-npx tsc -p viewer/tsconfig.json
+npm run typecheck
 npm run build
 ```
+
+### Releases
+
+Keep the npm package, lockfile, and Tern manifest versions in sync. Push an
+annotated `vMAJOR.MINOR.PATCH` tag for the release commit, then manually run
+the Release workflow from that tag:
+
+```sh
+gh workflow run release.yml --ref v0.1.0
+```
+
+The workflow runs the checks and puts one portable archive on a draft GitHub
+Release. Review the draft and publish it from GitHub.
+
+### Standalone transport
 
 The loopback service ties each preview to one source file and expires about a
 minute after its block stops polling. To run the transport separately, pass an
@@ -110,3 +141,8 @@ The launcher returns `port` and `token`. Open its loopback URL with
 `?token=TOKEN` to view the file. The optional standalone SSH transport takes
 `{"mode":"tunnel","target":"my-ssh-alias","port":12345,"token":"REMOTE_TOKEN","dataDir":"/tmp/bioviewer"}`
 on stdin and returns an authenticated local endpoint.
+
+## License
+
+BioViewer is distributed under the [MIT license](LICENSE). Release archives
+include notices for the bundled WebView dependencies.

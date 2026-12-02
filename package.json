@@ -2,12 +2,17 @@
   "name": "tern-bioviewer",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "MolStudio file previews for local and remote Tern sessions",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "build": "node esbuild.js --production",
     "watch": "node esbuild.js --watch",
     "serve": "node server/serve.mjs",
-    "test": "node --test server/*.test.mjs"
+    "test": "node --test server/*.test.mjs",
+    "typecheck": "tsc -p viewer/tsconfig.json"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",

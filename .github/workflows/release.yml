@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Require a version tag
+        run: |
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Run this workflow from a vMAJOR.MINOR.PATCH tag." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify release versions
+        run: |
+          package_version=$(node -p 'require("./package.json").version')
+          lock_version=$(node -p 'require("./package-lock.json").packages[""].version')
+          manifest_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' plugin/plugin.toml)
+          if [[ "$GITHUB_REF_NAME" != "v$package_version" || "$lock_version" != "$package_version" || "$manifest_version" != "$package_version" ]]; then
+            echo "The tag, npm package, lockfile, and Tern manifest versions must agree." >&2
+            exit 1
+          fi
+      - name: Build and package
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run typecheck
+          npm run build
+          ./scripts/package-plugin.sh "$RUNNER_TEMP/bioviewer"
+          tar -czf "$RUNNER_TEMP/bioviewer.tar.gz" -C "$RUNNER_TEMP" bioviewer
+          tar -tzf "$RUNNER_TEMP/bioviewer.tar.gz"
+      - name: Upload to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          asset="$RUNNER_TEMP/bioviewer.tar.gz"
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "A published release already exists for $GITHUB_REF_NAME." >&2
+              exit 1
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" "$asset" --clobber

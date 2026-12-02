@@ -27,6 +27,10 @@ function fail(message) {
   process.exit(1);
 }
 
+if (Number.parseInt(process.versions.node, 10) < 24) {
+  fail("Node.js 24 or later is required. Set BIOVIEWER_NODE or update node.path.");
+}
+
 function readStdin() {
   return new Promise((resolvePromise, reject) => {
     const chunks = [];

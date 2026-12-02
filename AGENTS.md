@@ -18,4 +18,5 @@ flowchart LR
 - `plugin/` contains the Tern manifest and Luau entry points. Use `tern plugin types` and `tern docs` from the installed Tern to check host and window APIs.
 - `server/` contains the Node HTTP transport and its integration tests. Keep listeners on loopback, bind each server to its launch file, and authenticate file and API requests.
 - `viewer/` contains the TypeScript and React viewer. Keep format-specific loading in the preview service.
-- Run `npm ci` to install, `npm test` for transport tests, `npx tsc -p viewer/tsconfig.json` for types, and `npm run build` for the WebView bundle. Verify interactive WebGL and remote forwarding in a Tern window.
+- Use Node.js 24 or later. Run `npm ci` to install, `npm test` for transport tests, `npm run typecheck` for types, and `npm run build` for the WebView bundle. Verify interactive WebGL and remote forwarding in a Tern window.
+- `scripts/package-plugin.sh DESTINATION` stages a portable plugin from the production build. Keep the package, lockfile, and manifest versions in sync. The manually dispatched `.github/workflows/release.yml` builds a tagged release and uploads one archive to its GitHub Release draft.
