@@ -6,7 +6,7 @@
 // stdout and exits. The child survives (detached session, ignored stdio,
 // unref'd handle) and keeps logging to <dataDir>/<mode>.log.
 //
-//   {"mode":"serve","dataDir":P}
+//   {"mode":"serve","dataDir":P,"file":F,"preview":true?}
 //     → node server/serve.mjs, stdout {port, token}
 //   {"mode":"tunnel","target":T,"port":P,"token":K,"dataDir":D}
 //     → node server/tunnel.mjs, stdout {port, token} once an authenticated
@@ -17,7 +17,7 @@
 
 import { spawn } from "node:child_process";
 import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const READY_TIMEOUT_MS = Number(process.env.BIOVIEWER_READY_TIMEOUT_MS || 20000);
@@ -42,15 +42,23 @@ try {
 } catch (err) {
   fail(`cannot parse stdin as JSON (${err.message}) — expected {"mode":"serve"|"tunnel",…}`);
 }
-if (job === null || typeof job !== "object") fail('stdin must be a JSON object, e.g. {"mode":"serve","dataDir":"…"}');
+if (job === null || typeof job !== "object") fail('stdin must be a JSON object, e.g. {"mode":"serve","dataDir":"…","file":"…"}');
 
 let script;
 const env = { ...process.env };
 let label;
 if (job.mode === "serve") {
   if (typeof job.dataDir !== "string" || !job.dataDir) fail('"serve" mode requires "dataDir": directory for server.log and server.pid');
+  if (typeof job.file !== "string" || !isAbsolute(job.file)) fail('"serve" mode requires an absolute "file" path');
   script = "serve.mjs";
   label = "server";
+  env.BIOVIEWER_FILE = job.file;
+  if (job.preview === true) {
+    env.TERN_PLUGIN_DATA = job.dataDir;
+    env.BIOVIEWER_PREVIEW_IDLE_MS ??= "60000";
+    delete env.BIOVIEWER_PORT;
+    delete env.BIOVIEWER_TOKEN;
+  }
 } else if (job.mode === "tunnel") {
   if (typeof job.target !== "string" || !job.target) fail('"tunnel" mode requires "target": ssh host or config alias');
   if (!Number.isInteger(job.port) || job.port <= 0 || job.port > 65535) {
@@ -98,7 +106,7 @@ const ready = new Promise((resolvePromise, reject) => {
 
 try {
   const { port, token } = await ready;
-  writeFileSync(join(job.dataDir, `${label}.pid`), String(child.pid));
+  if (job.preview !== true) writeFileSync(join(job.dataDir, `${label}.pid`), String(child.pid));
   // Contract: stdout carries exactly one JSON line, nothing else.
   console.log(JSON.stringify({ port, token }));
   // Release the child for good: drop IPC and our handle reference so this

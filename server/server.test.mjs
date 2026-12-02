@@ -1,309 +1,219 @@
-// Tests for server/launch.mjs + server/serve.mjs (and tunnel failure paths).
-// Exercises the real launcher, real daemons, real HTTP calls — no mocks.
-//
-//   node --test server/*.test.mjs
-
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { request } from "node:http";
-import { setTimeout as delay } from "node:timers/promises";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LAUNCH = join(HERE, "launch.mjs");
+const SERVE = join(HERE, "serve.mjs");
 const TUNNEL = join(HERE, "tunnel.mjs");
 const dataDir = mkdtempSync(join(tmpdir(), "bioviewer-test-"));
 const saveDir = join(dataDir, "exports");
-mkdirSync(saveDir, { recursive: true });
+const smallFile = join(dataDir, "small test.pdb");
+const smallBytes = Buffer.from("ATOM      1  N   ALA A   1\n");
+writeFileSync(smallFile, smallBytes);
 
-// Route the daemon's save exports at a throwaway dir.
-process.env.BIOVIEWER_SAVE_DIR = saveDir;
-
-function launch(job, timeout = 30000) {
+function launch(job, env = process.env) {
   return spawnSync(process.execPath, [LAUNCH], {
     input: JSON.stringify(job),
     encoding: "utf8",
-    timeout,
+    env,
+    timeout: 30000,
   });
 }
 
 function call({ port, token, path, method = "GET", body, headers = {} }) {
-  return new Promise((resolvePromise, reject) => {
-    const h = { ...headers };
-    if (token) h["x-bioviewer-token"] = token;
-    const req = request({ host: "127.0.0.1", port, path, method, headers: h, timeout: 35000 }, (res) => {
-      const chunks = [];
-      res.on("data", (c) => chunks.push(c));
-      res.on("end", () =>
-        resolvePromise({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }),
-      );
+  return new Promise((resolve, reject) => {
+    const requestHeaders = { ...headers, ...(token ? { "x-bioviewer-token": token } : {}) };
+    const req = request({ host: "127.0.0.1", port, path, method, headers: requestHeaders, timeout: 5000 }, async (res) => {
+      try {
+        const chunks = [];
+        for await (const chunk of res) chunks.push(chunk);
+        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) });
+      } catch (error) {
+        reject(error);
+      }
     });
     req.on("timeout", () => req.destroy(new Error("request timed out")));
     req.on("error", reject);
-    if (body !== undefined) req.write(body);
-    req.end();
+    req.end(body);
   });
 }
 
-function killPidFile(name) {
-  const file = join(dataDir, name);
-  if (!existsSync(file)) return;
-  const pid = Number(readFileSync(file, "utf8").trim());
-  // The launcher spawns the daemon detached, so the pid is a process group:
-  // signal the group to reach any ssh children too. Fall back to the pid.
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {}
-  }
+async function startPreview(t, file, idleMs = 0) {
+  const child = spawn(process.execPath, [SERVE], {
+    env: { ...process.env, BIOVIEWER_FILE: file, BIOVIEWER_PREVIEW_IDLE_MS: String(idleMs) },
+    stdio: ["ignore", "ignore", "inherit", "ipc"],
+  });
+  const exited = once(child, "exit");
+  t.after(() => child.kill());
+  const address = await Promise.race([
+    once(child, "message").then(([message]) => message),
+    exited.then(([code]) => { throw new Error(`Preview exited before readiness (${code})`); }),
+  ]);
+  return { address, exited };
 }
 
-let endpoint; // {port, token}
-let serverPid;
+let endpoint;
 
-// ---------------------------------------------------------------- launch --
-
-test("serve mode: launcher exits 0, prints {port,token} as the only stdout line", () => {
-  const r = launch({ mode: "serve", dataDir });
-  assert.equal(r.error, undefined);
+test("launcher prints one endpoint and the server survives its exit", async () => {
+  const r = launch({ mode: "serve", dataDir, file: smallFile }, { ...process.env, BIOVIEWER_SAVE_DIR: saveDir });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.signal, null);
-  const lines = r.stdout.trim().split("\n");
-  assert.equal(lines.length, 1, `stdout must be exactly one JSON line, got: ${r.stdout}`);
-  const out = JSON.parse(lines[0]);
-  assert.ok(Number.isInteger(out.port) && out.port > 0);
-  assert.match(out.token, /^[0-9a-f]+$/);
-  endpoint = out;
-  serverPid = Number(readFileSync(join(dataDir, "server.pid"), "utf8").trim());
-  assert.ok(serverPid > 0);
+  assert.equal(r.stdout.trim().split("\n").length, 1);
+  endpoint = JSON.parse(r.stdout);
+  assert.ok(Number.isInteger(endpoint.port) && endpoint.port > 0);
+  assert.match(endpoint.token, /^[0-9a-f]+$/);
+  const result = await call({ ...endpoint, path: "/api/ping" });
+  assert.deepEqual(JSON.parse(result.body), { ok: true, version: 1 });
+  assert.ok(!readFileSync(join(dataDir, "server.log"), "utf8").includes(endpoint.token));
 });
 
-test("the daemon survives the launcher's exit", async () => {
-  assert.ok(endpoint, "previous test must populate endpoint");
-  await delay(300); // launcher is long gone; daemon must still answer
-  const r = await call({ port: endpoint.port, token: endpoint.token, path: "/api/ping" });
-  assert.equal(r.status, 200);
-  assert.deepEqual(JSON.parse(r.body.toString()), { ok: true, version: 1 });
-  process.kill(serverPid, 0); // still alive, still our daemon
-});
-
-// ----------------------------------------------------------- stdin edges --
-
-test("launcher rejects malformed and incomplete input", () => {
-  for (const [name, input] of [
-    ["non-JSON", "not json{{{"],
-    ["empty", ""],
-    ["unknown mode", JSON.stringify({ mode: "frobnicate", dataDir })],
-    ["serve without dataDir", JSON.stringify({ mode: "serve" })],
-    ["tunnel without target", JSON.stringify({ mode: "tunnel", port: 9, token: "x", dataDir })],
-    ["tunnel without token", JSON.stringify({ mode: "tunnel", target: "localhost", port: 9, dataDir })],
-    ["tunnel with bad port", JSON.stringify({ mode: "tunnel", target: "localhost", port: -1, token: "x", dataDir })],
+test("launcher rejects invalid serve and tunnel configurations", () => {
+  for (const job of [
+    null,
+    { mode: "unknown" },
+    { mode: "serve", file: smallFile },
+    { mode: "serve", dataDir },
+    { mode: "serve", dataDir, file: "relative.pdb" },
+    { mode: "tunnel", port: 9, token: "x", dataDir },
+    { mode: "tunnel", target: "localhost", port: 9, dataDir },
+    { mode: "tunnel", target: "localhost", port: -1, token: "x", dataDir },
   ]) {
-    const r = spawnSync(process.execPath, [LAUNCH], { input, encoding: "utf8", timeout: 10000 });
-    assert.notEqual(r.status, 0, `${name} should fail`);
-    assert.match(r.stderr, /bioviewer-launch:/, `${name} should explain itself on stderr`);
-    assert.equal(r.stdout.trim(), "", `${name} must not print JSON on failure`);
+    const r = launch(job);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /bioviewer-launch:/);
+    assert.equal(r.stdout.trim(), "");
   }
 });
 
-// ------------------------------------------------------------------ auth --
-
-test("token gates /api/* and /file; pages stay open", async () => {
-  const noTok = await call({ port: endpoint.port, path: "/api/ping" });
-  assert.equal(noTok.status, 403);
-  const badTok = await call({ port: endpoint.port, token: "wrong", path: "/api/state" });
-  assert.equal(badTok.status, 403);
-  // Query-param token also authenticates (the pane's page URL uses it).
-  const qTok = await call({ port: endpoint.port, path: `/api/ping?token=${endpoint.token}` });
-  assert.equal(qTok.status, 200);
-  // The viewer page itself needs no token (it can't know it before load).
-  const page = await call({ port: endpoint.port, path: "/" });
-  assert.notEqual(page.status, 403);
+test("token gates file and state, and the file is fixed at launch", async () => {
+  for (const path of ["/file", "/api/state"]) {
+    const unauthorized = await call({ port: endpoint.port, path });
+    assert.equal(unauthorized.status, 403);
+  }
+  const path = `/file?token=${endpoint.token}&gzip=1&path=${encodeURIComponent(join(dataDir, "server.log"))}`;
+  const result = await call({ port: endpoint.port, path });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers["x-file-gzipped"], "0");
+  assert.equal(result.headers["x-file-format"], "pdb");
+  assert.equal(decodeURIComponent(result.headers["x-file-label"]), "small test");
+  assert.deepEqual(result.body, smallBytes);
 });
 
-test("server.log never contains the token", () => {
-  const log = readFileSync(join(dataDir, "server.log"), "utf8");
-  assert.match(log, /listening on 127\.0\.0\.1/);
-  assert.ok(!log.includes(endpoint.token), "token must not leak into server.log");
-});
-
-// --------------------------------------------------------------- /file ----
-
-test("/file streams local bytes with name/gzip headers and proper failures", async () => {
-  const f = join(dataDir, "test.pdb");
-  writeFileSync(f, "ATOM      1  N   ALA A   1\n");
-  const ok = await call({ port: endpoint.port, token: endpoint.token, path: `/file?path=${encodeURIComponent(f)}` });
-  assert.equal(ok.status, 200);
-  assert.equal(ok.body.toString(), "ATOM      1  N   ALA A   1\n");
-  assert.equal(ok.headers["x-file-name"], "test.pdb");
-  assert.equal(ok.headers["x-file-gzipped"], "0");
-
-  const missing = await call({ port: endpoint.port, token: endpoint.token, path: "/file" });
-  assert.equal(missing.status, 400);
-  const absent = await call({
-    port: endpoint.port,
-    token: endpoint.token,
-    path: `/file?path=${encodeURIComponent(join(dataDir, "nope.pdb"))}`,
-  });
-  assert.equal(absent.status, 404);
-  const unauth = await call({ port: endpoint.port, path: `/file?path=${encodeURIComponent(f)}` });
-  assert.equal(unauth.status, 403);
-});
-
-test("/assets cannot serve files outside viewer/dist", async () => {
-  // WhatWG URL normalization resolves plain and %-encoded dot segments
-  // before the route sees them, so also try double-encoded dots and
-  // encoded-slash traversal that survive normalization. Status may be
-  // 403 (guard) or 404 (normalized away) — what matters is no bytes leak.
-  const secret = join(HERE, "..", "viewer", ".traversal-secret.txt");
-  writeFileSync(secret, "TRAVERSAL-SECRET-MARKER");
-  try {
-    for (const path of [
-      "/assets/%252e%252e/.traversal-secret.txt",
-      "/assets/..%2f.traversal-secret.txt",
-      "/assets/%2e%2e/.traversal-secret.txt",
-    ]) {
-      const r = await call({ port: endpoint.port, path });
-      assert.notEqual(r.status, 200, `${path} must not be served`);
-      assert.ok(!r.body.includes("TRAVERSAL-SECRET-MARKER"), `${path} leaked bytes`);
-    }
-  } finally {
-    rmSync(secret, { force: true });
+test("asset requests stay within viewer/dist/assets", async () => {
+  for (const path of ["/assets/..%2f..%2findex.html", "/assets/..%2findex.html"]) {
+    const result = await call({ port: endpoint.port, path });
+    assert.equal(result.status, 403);
   }
 });
 
-// -------------------------------------------------------- command queue ---
+test("larger files stream as gzip on request, and uppercase .GZ streams unchanged", async (t) => {
+  const bytes = Buffer.alloc(1024 * 1024, 0x42);
+  const rawFile = join(dataDir, "large + sample.mrc");
+  const gzFile = `${rawFile}.GZ`;
+  const existingGzip = gzipSync(bytes, { level: 9 });
+  writeFileSync(rawFile, bytes);
+  writeFileSync(gzFile, existingGzip);
+  const [rawPreview, gzPreview] = await Promise.all([startPreview(t, rawFile), startPreview(t, gzFile)]);
 
-test("/api/load enqueues; long-poll /api/cmd delivers to a waiting viewer", async () => {
-  const load = { command: "loadFile", path: "/tmp/x.pdb", loadCommand: "loadStructure", label: "x" };
-  // Start the long-poll first so it exercises the waiter path, not the queue.
-  const pending = call({ port: endpoint.port, token: endpoint.token, path: "/api/cmd?after=999999" });
-  await delay(50);
-  const posted = await call({
-    port: endpoint.port,
-    token: endpoint.token,
-    path: "/api/load",
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(load),
-  });
-  assert.equal(posted.status, 200);
-  const got = await pending;
-  assert.equal(got.status, 200);
-  const { cmd } = JSON.parse(got.body.toString());
-  assert.equal(cmd.command, "load");
-  assert.equal(cmd.load.command, "loadStructure"); // loadCommand remapped
-  assert.equal(cmd.load.path, "/tmp/x.pdb");
-  assert.match(cmd.load.requestId, /^srv-/); // synthesized for the block
-  assert.ok(cmd.seq > 0);
+  const raw = await call({ ...rawPreview.address, path: "/file" });
+  assert.equal(raw.headers["x-file-gzipped"], "0");
+  assert.deepEqual(raw.body, bytes);
+
+  const zipped = await call({ ...rawPreview.address, path: "/file?gzip=1" });
+  assert.equal(zipped.status, 200);
+  assert.equal(zipped.headers["x-file-gzipped"], "1");
+  assert.equal(zipped.headers["x-file-format"], "ccp4");
+  assert.equal(decodeURIComponent(zipped.headers["x-file-label"]), "large + sample");
+  assert.equal(zipped.headers["content-encoding"], undefined);
+  assert.equal(zipped.headers["content-length"], undefined);
+  assert.ok(zipped.body.byteLength < bytes.byteLength);
+  assert.deepEqual(gunzipSync(zipped.body), bytes);
+
+  const existing = await call({ ...gzPreview.address, path: "/file?gzip=1" });
+  assert.equal(existing.status, 200);
+  assert.equal(existing.headers["x-file-gzipped"], "1");
+  assert.equal(Number(existing.headers["content-length"]), existingGzip.byteLength);
+  assert.deepEqual(existing.body, existingGzip);
 });
 
-test("viewer events update /api/state", async () => {
-  const ev = { command: "ready", page: "studio" };
-  const posted = await call({
-    port: endpoint.port,
-    token: endpoint.token,
-    path: "/api/event",
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(ev),
-  });
-  assert.equal(posted.status, 200);
-  const st = await call({ port: endpoint.port, token: endpoint.token, path: "/api/state" });
-  const state = JSON.parse(st.body.toString());
-  assert.equal(state.ready, true);
-  assert.equal(state.page, "studio");
-  assert.ok(state.events.some((e) => /viewer ready/.test(e.text)));
-});
-test("objects event replaces /api/state objects (and clears on empty)", async () => {
-  const objects = [
-    { id: "mol1", label: "x.pdb", kind: "structure" },
-    { id: "vol1", label: "emd_1832.map", kind: "volume" },
-  ];
-  const posted = await call({
-    port: endpoint.port,
-    token: endpoint.token,
-    path: "/api/event",
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ command: "objects", objects }),
-  });
-  assert.equal(posted.status, 200);
-  const st = await call({ port: endpoint.port, token: endpoint.token, path: "/api/state" });
-  assert.deepEqual(JSON.parse(st.body.toString()).objects, objects);
-
-  // Viewer unloaded everything → state reflects it (replacement, not append).
-  await call({
-    port: endpoint.port,
-    token: endpoint.token,
-    path: "/api/event",
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ command: "objects", objects: [] }),
-  });
-  const st2 = await call({ port: endpoint.port, token: endpoint.token, path: "/api/state" });
-  assert.deepEqual(JSON.parse(st2.body.toString()).objects, []);
+test("missing and non-regular source files fail with HTTP errors", async (t) => {
+  const missingFile = join(dataDir, "missing.cif");
+  const directory = join(dataDir, "directory.cif");
+  mkdirSync(directory);
+  const [missing, invalid] = await Promise.all([startPreview(t, missingFile), startPreview(t, directory)]);
+  assert.equal((await call({ ...missing.address, path: "/file" })).status, 404);
+  assert.equal((await call({ ...invalid.address, path: "/file" })).status, 400);
 });
 
-test("/api/save writes bytes under the save dir with a sanitized name", async () => {
-  const posted = await call({
-    port: endpoint.port,
-    token: endpoint.token,
-    path: "/api/save",
-    method: "POST",
-    headers: { "x-file-name": "../evil shot.png" },
-    body: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+test("preview state is isolated, and the process expires when the block stops polling", async (t) => {
+  const anotherFile = join(dataDir, "another.pdb");
+  writeFileSync(anotherFile, "second");
+  const [one, two] = await Promise.all([startPreview(t, smallFile, 1000), startPreview(t, anotherFile, 1000)]);
+  assert.notEqual(one.address.token, two.address.token);
+
+  const publish = await call({
+    ...one.address, path: "/api/state", method: "POST",
+    body: JSON.stringify({ loaded: true, error: null }),
   });
-  assert.equal(posted.status, 200);
-  const { path: out } = JSON.parse(posted.body.toString());
-  // Contained in saveDir and a bare filename — "/" in the name was
-  // sanitized, so no escaping the exports dir.
-  assert.equal(dirname(out), saveDir, `saved inside saveDir, got ${out}`);
-  assert.equal(readFileSync(out).toString("hex"), "89504e47");
+  assert.equal(publish.status, 200);
+  const [firstState, secondState] = await Promise.all([
+    call({ ...one.address, path: "/api/state" }),
+    call({ ...two.address, path: "/api/state" }),
+  ]);
+  assert.deepEqual(JSON.parse(firstState.body), { loaded: true, error: null });
+  assert.deepEqual(JSON.parse(secondState.body), { loaded: false, error: null });
+  assert.deepEqual((await call({ ...one.address, path: "/file" })).body, smallBytes);
+  assert.equal((await call({ ...two.address, path: "/file" })).body.toString(), "second");
+  assert.deepEqual(await one.exited, [0, null]);
+  assert.deepEqual(await two.exited, [0, null]);
 });
 
-// ---------------------------------------------------------------- tunnel --
-
-test("tunnel to an unreachable target fails nonzero with an actionable error", () => {
-  const r = spawnSync(process.execPath, [LAUNCH], {
-    input: JSON.stringify({
-      mode: "tunnel",
-      target: "127.0.0.1",
-      port: 65000,
-      token: "deadbeef".repeat(4),
-      dataDir,
-    }),
-    encoding: "utf8",
-    timeout: 40000,
-    env: { ...process.env, BIOVIEWER_SSH_CONNECT_TIMEOUT: "3" },
+test("exports write sanitized names under the save directory", async () => {
+  const sent = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const result = await call({
+    ...endpoint, path: "/api/save", method: "POST", body: sent,
+    headers: { "x-file-name": "../image.png" },
   });
-  assert.notEqual(r.status, 0);
-  assert.equal(r.stdout.trim(), "");
-  assert.match(r.stderr, /bioviewer-launch:.*(ready|exited|ssh|cannot)/s);
+  assert.equal(result.status, 200);
+  const { path } = JSON.parse(result.body);
+  assert.equal(dirname(path), saveDir);
+  assert.deepEqual(readFileSync(path), sent);
 });
 
-test("tunnel daemon refuses bad env (direct run, leading-dash target)", () => {
-  // "-oFoo" must never reach ssh as an option: the validator rejects a
-  // leading '-' before sshArgs' `--` separator would matter.
-  const r = spawnSync(process.execPath, [TUNNEL], {
+test("tunnel reports an unreachable target and rejects a leading-dash target", () => {
+  const result = launch(
+    { mode: "tunnel", target: "127.0.0.1", port: 65000, token: "unused", dataDir },
+    { ...process.env, BIOVIEWER_SSH_CONNECT_TIMEOUT: "3" },
+  );
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stdout.trim(), "");
+  assert.match(result.stderr, /bioviewer-launch:.*(ready|exited|ssh|cannot)/s);
+
+  const invalid = spawnSync(process.execPath, [TUNNEL], {
     encoding: "utf8",
     timeout: 10000,
     env: { ...process.env, BIOVIEWER_SSH_TARGET: "-oProxyCommand=x", BIOVIEWER_REMOTE_PORT: "65000", BIOVIEWER_TOKEN: "x" },
   });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /BIOVIEWER_SSH_TARGET/);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /BIOVIEWER_SSH_TARGET/);
 });
 
-// -------------------------------------------------------------- cleanup ---
-
 after(() => {
-  killPidFile("server.pid");
-  killPidFile("tunnel.pid");
+  for (const name of ["server.pid", "tunnel.pid"]) {
+    const file = join(dataDir, name);
+    if (!existsSync(file)) continue;
+    try {
+      process.kill(-Number(readFileSync(file)), "SIGTERM");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  }
   rmSync(dataDir, { recursive: true, force: true });
 });

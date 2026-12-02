@@ -7,34 +7,22 @@ const watch = process.argv.includes("--watch");
 
 const DIST = path.join(__dirname, "viewer", "dist");
 
-/** The prebuilt Mol* Viewer app that the classic page loads as `window.molstar`. */
 const copyPlugin = {
-  name: "copy-plugin",
+  name: "copy-html",
   setup(build) {
-    build.onEnd(() => {
-      const molstarSrc = path.join(__dirname, "node_modules", "molstar", "build", "viewer");
-      const molstarDest = path.join(DIST, "assets", "molstar");
-      fs.mkdirSync(molstarDest, { recursive: true });
-      for (const [src, dest] of [
-        ["molstar.js", "molstar.js"],
-        ["theme/light.css", "light.css"],
-        ["theme/dark.css", "dark.css"],
-      ]) {
-        fs.copyFileSync(path.join(molstarSrc, src), path.join(molstarDest, dest));
+    build.onEnd(({ errors }) => {
+      if (errors.length === 0) {
+        fs.copyFileSync(path.join(__dirname, "viewer", "index.html"), path.join(DIST, "index.html"));
       }
-      for (const page of ["index.html", "classic.html"]) {
-        fs.copyFileSync(path.join(__dirname, "viewer", page), path.join(DIST, page));
-      }
-      console.log("Copied Mol* runtime and pages to viewer/dist/");
     });
   },
 };
 
 async function main() {
+  fs.rmSync(DIST, { recursive: true, force: true });
   const context = await esbuild.context({
     entryPoints: {
       "assets/app": "viewer/src/main.tsx",
-      "assets/classic": "viewer/src/classic.ts",
     },
     bundle: true,
     format: "iife",

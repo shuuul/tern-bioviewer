@@ -11,7 +11,7 @@ if [ ! -f "$ROOT/viewer/dist/index.html" ]; then
 fi
 
 mkdir -p "$DEST/server" "$DEST/viewer/dist"
-cp "$ROOT/plugin/plugin.toml" "$ROOT"/plugin/*.luau "$DEST/"
+cp "$ROOT/plugin/plugin.toml" "$ROOT"/plugin/*.luau "$ROOT/plugin/preview.css" "$DEST/"
 cp "$ROOT/server/serve.mjs" "$ROOT/server/launch.mjs" "$ROOT/server/tunnel.mjs" "$DEST/server/"
 cp -R "$ROOT/viewer/dist/." "$DEST/viewer/dist/"
 # Resolve version-manager shims now; GUI daemons may not have their config.

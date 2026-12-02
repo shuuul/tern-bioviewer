@@ -2,7 +2,7 @@
   "name": "tern-bioviewer",
   "version": "0.1.0",
   "private": true,
-  "description": "BioViewer for Tern: molecular structures and EM maps in a native block plus a Mol* viewer pane",
+  "description": "MolStudio file previews for local and remote Tern sessions",
   "scripts": {
     "build": "node esbuild.js --production",
     "watch": "node esbuild.js --watch",
