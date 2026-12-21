@@ -66,7 +66,7 @@ after 30 seconds. Click it again to resume. MolStudio exports are saved to
 
 ## Installation
 
-Use Tern 0.9.41 or later and Node.js 24 or later. BioViewer has been tested
+Use Tern 1.0.1 or later and Node.js 24 or later. BioViewer has been tested
 with a macOS 14+ desktop client and macOS and Linux source hosts. Install the
 same release on the desktop and on each remote source host you want to preview.
 

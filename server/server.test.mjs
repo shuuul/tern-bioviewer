@@ -175,6 +175,16 @@ test("preview state is isolated, and the process expires when the block stops po
   assert.deepEqual(await two.exited, [0, null]);
 });
 
+test("authenticated shutdown stops a running preview", async (t) => {
+  const { address, exited } = await startPreview(t, smallFile);
+  const denied = await call({ port: address.port, path: "/api/shutdown", method: "POST" });
+  assert.equal(denied.status, 403);
+  const accepted = await call({ ...address, path: "/api/shutdown", method: "POST" });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(JSON.parse(accepted.body), { ok: true });
+  assert.deepEqual(await exited, [0, null]);
+});
+
 test("exports write sanitized names under the save directory", async () => {
   const sent = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
   const result = await call({

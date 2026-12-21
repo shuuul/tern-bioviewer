@@ -160,6 +160,10 @@ const server = createServer(async (req, res) => {
       await writeFile(out, data);
       return json(res, 200, { path: out });
     }
+    if (req.method === "POST" && path === "/api/shutdown") {
+      res.once("finish", () => process.exit(0));
+      return json(res, 200, { ok: true });
+    }
 
     json(res, 404, { error: "Unknown route" });
   } catch (error) {
