@@ -161,3 +161,173 @@ local viewer: BlockDef<Preview> = {
 }
 
 tern.block.define("viewer", viewer)
+
+local function findTernBinary(): string
+	local override = tern.getenv("BIOVIEWER_TERN")
+	if override ~= nil and override ~= "" then
+		return override
+	end
+	local home = tern.getenv("HOME") or ""
+	local candidates = {
+		if home ~= "" then home .. "/.local/bin/tern" else "",
+		if home ~= "" then home .. "/.local/share/tern/build/tern" else "",
+		"/Applications/Tern.app/Contents/MacOS/tern",
+		"/opt/homebrew/bin/tern",
+		"/usr/local/bin/tern",
+	}
+	for _, candidate in candidates do
+		if candidate ~= "" and tern.fs.exists(candidate) then
+			return candidate
+		end
+	end
+	return "tern"
+end
+
+local function runTernBrowser(windowKey: string, op: { [string]: any }, cb: (any?, string?) -> ())
+	local argv = { findTernBinary(), "browser", "--window", windowKey, tern.json.encode(op) }
+	tern.process.run(argv, { timeout_ms = 8000 }):next(function(result)
+		if result.status ~= 0 then
+			local detail = if type(result.stderr) == "string" and result.stderr ~= ""
+				then result.stderr
+				elseif type(result.stdout) == "string" and result.stdout ~= ""
+				then result.stdout
+				else "tern browser failed"
+			cb(nil, detail)
+			return
+		end
+		local ok, decoded = pcall(tern.json.decode, result.stdout)
+		if not ok or type(decoded) ~= "table" then
+			cb(nil, "Invalid tern browser JSON response.")
+			return
+		end
+		if type(decoded.error) == "table" then
+			cb(nil, tostring(decoded.error.message or "tern browser error"))
+			return
+		end
+		cb(decoded.ok, nil)
+	end)
+end
+
+local function extractBlockIds(okData: any): { number }
+	local ids: { number } = {}
+	local list = if type(okData) == "table" and type(okData.blocks) == "table" then okData.blocks else okData
+	if type(list) == "table" then
+		for _, entry in list do
+			if type(entry) == "table" and type(entry.block) == "number" then
+				table.insert(ids, entry.block)
+			end
+		end
+	end
+	return ids
+end
+
+-- Window half coordinates per-file servers and remote browser-block navigation
+-- on the file's source host.
+tern.on("message", function(ev: HostMessage, _cx)
+	if type(ev.data) ~= "table" then
+		return nil
+	end
+	local op = ev.data.op
+	if op == "serve" then
+		local path = ev.data.file
+		if type(path) ~= "string" or path == "" then
+			return { error = "Missing file path." }
+		end
+		runtime.launch({ mode = "serve", file = path, preview = true }, function(result)
+			if result.status == 0 then
+				local ok, decoded = pcall(tern.json.decode, result.stdout)
+				if ok and type(decoded) == "table" and type(decoded.port) == "number" and type(decoded.token) == "string" then
+					ev:reply({ port = decoded.port, token = decoded.token })
+					return
+				end
+			end
+			local message = if type(result.stderr) == "string" and result.stderr ~= ""
+				then result.stderr
+				else "Could not start BioViewer."
+			ev:reply({ error = message })
+		end)
+		return nil
+	end
+
+	if op == "browser_blocks" then
+		local windowKey = if type(ev.data.window) == "string"
+			then ev.data.window
+			elseif type(ev.window) == "string"
+			then ev.window
+			else ""
+		runTernBrowser(windowKey, { op = "blocks" }, function(okData, err)
+			if err ~= nil then
+				ev:reply({ error = err })
+			else
+				ev:reply({ blocks = extractBlockIds(okData) })
+			end
+		end)
+		return nil
+	end
+
+	if op == "browser_goto_new" then
+		local windowKey = if type(ev.data.window) == "string"
+			then ev.data.window
+			elseif type(ev.window) == "string"
+			then ev.window
+			else ""
+		local url = ev.data.url
+		if type(url) ~= "string" or url == "" then
+			return { error = "Missing browser URL." }
+		end
+		local existing: { [number]: boolean } = {}
+		if type(ev.data.existing) == "table" then
+			for _, id in ev.data.existing do
+				if type(id) == "number" then
+					existing[id] = true
+				end
+			end
+		end
+
+		local attempts = 0
+		local maxAttempts = 40
+		local function poll()
+			attempts += 1
+			runTernBrowser(windowKey, { op = "blocks" }, function(okData, err)
+				if err ~= nil then
+					if attempts < maxAttempts then
+						tern.timer(50, poll)
+					else
+						ev:reply({ error = err })
+					end
+					return
+				end
+				local targetBlock: number? = nil
+				for _, id in extractBlockIds(okData) do
+					if not existing[id] then
+						targetBlock = id
+						break
+					end
+				end
+				if targetBlock == nil then
+					if attempts < maxAttempts then
+						tern.timer(50, poll)
+					else
+						ev:reply({ error = "Timed out waiting for the remote browser block." })
+					end
+					return
+				end
+				local blockId = targetBlock
+				runTernBrowser(windowKey, { op = "goto", block = blockId, url = url }, function(_, gotoErr)
+					if gotoErr ~= nil then
+						ev:reply({ error = gotoErr })
+						return
+					end
+					runTernBrowser(windowKey, { op = "release", block = blockId }, function()
+						ev:reply({ block = blockId })
+					end)
+				end)
+			end)
+		end
+
+		tern.timer(50, poll)
+		return nil
+	end
+
+	return nil
+end)

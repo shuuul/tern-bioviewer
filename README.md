@@ -9,12 +9,15 @@ preview beside your work and renders it locally.
 
 ## Key features
 
-- **Full-pane MolStudio 0.7 preview**: Opens directly inside a Tern pane with no
-  extra header/footer chrome. Includes 11 representations (with WASM Molecular
-  and Gaussian surfaces), named selections & pocket zones, ESP/MLP/field
-  mapping, non-covalent interactions, 3D measurements & callout labels, clipping
-  planes with GPU capping & 2D/3D volume slices, Saved Scenes & storyboards, and
-  the `Cmd+K` command palette.
+- **Native Tern Browser Block MolStudio 0.7 preview**: Opens files in a native
+  Tern Browser block so pointer, scroll, and multi-finger trackpad gestures
+  stay inside MolStudio without affecting Tern's global UI or idling out after
+  30 seconds (`⌘R` reload, `⌥⌘I` DevTools, PiP, and multi-tab included).
+  Includes 11 representations (with WASM Molecular and Gaussian surfaces),
+  named selections & pocket zones, ESP/MLP/field mapping, non-covalent
+  interactions, 3D measurements & callout labels, clipping planes with GPU
+  capping & 2D/3D volume slices, Saved Scenes & storyboards, and the `Cmd+K`
+  command palette.
 - **Built-in WASM analysis engines**: Ships all six MolStudio WebAssembly
   engines and workers (surface/superposition/morph, metrics/volume ops/SASA/
   Jiggle Fit/waters/pockets, FlashVESPER Mode B map fitting, crystallography
@@ -79,10 +82,11 @@ the source host streams gzip at level 6 for uncompressed data files of at least
 sent unchanged. The local WebView inflates the payload before MolStudio loads
 it.
 
-Remote forwarding must be allowed by the host's `access.toml`. Tern activates
-pointer input after a click in the preview and suspends an unfocused WebView
-after 30 seconds. Click it again to resume. MolStudio exports are saved to
-`exports/` in the source host's BioViewer plugin-data directory.
+Remote forwarding must be allowed by the host's `access.toml`. Each preview
+opens in a native Tern Browser block that stays interactive without idling out;
+closing the block shuts down its loopback server after a short reload grace
+period. MolStudio exports are saved to `exports/` in the source host's
+BioViewer plugin-data directory.
 
 ## Installation
 

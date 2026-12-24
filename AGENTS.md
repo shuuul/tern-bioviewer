@@ -6,13 +6,13 @@ file bytes and Tern renders MolStudio in the local window.
 ```mermaid
 flowchart LR
     Open["Files pane, CLI, or Carly"] -->|routes or opens| Window["plugin/window.luau"]
-    Window -->|opens on source host| Block["plugin/host.luau"]
-    Block -->|starts| Launcher["server/launch.mjs"]
+    Window -->|cx.hosts:send serve| Host["plugin/host.luau"]
+    Host -->|starts| Launcher["server/launch.mjs"]
     Launcher -->|spawns| Server["server/serve.mjs"]
-    Block -->|keeps alive| Server
+    Window -->|opens Browser block| Browser["Tern Browser block"]
     Server -->|reads| File["Source file"]
     Server -->|streams via Tern| Preview["viewer/src/services/preview.ts"]
-    Preview -->|loads| Studio["MolStudio"]
+    Preview -->|loads & heartbeats| Studio["MolStudio"]
 ```
 
 - `plugin/` contains the Tern manifest and Luau entry points. Use `tern plugin types` and `tern docs` from the installed Tern to check host and window APIs.

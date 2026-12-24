@@ -5,7 +5,11 @@
  */
 export const TOKEN = new URLSearchParams(location.search).get("token") ?? "";
 
-export function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+export function apiUrl(path: string): string {
   const sep = path.includes("?") ? "&" : "?";
-  return fetch(`${path}${sep}token=${encodeURIComponent(TOKEN)}`, init);
+  return `${path}${sep}token=${encodeURIComponent(TOKEN)}`;
+}
+
+export function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  return fetch(apiUrl(path), init);
 }

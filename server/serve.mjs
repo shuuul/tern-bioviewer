@@ -60,7 +60,12 @@ if (!format) {
 const label = name.slice(0, -extension.length);
 
 let previewExpiry;
+let shutdownTimer;
 function renewPreview() {
+  if (shutdownTimer) {
+    clearTimeout(shutdownTimer);
+    shutdownTimer = undefined;
+  }
   if (!PREVIEW_IDLE_MS) return;
   clearTimeout(previewExpiry);
   previewExpiry = setTimeout(() => process.exit(0), PREVIEW_IDLE_MS);
@@ -141,6 +146,7 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     const path = url.pathname;
     if ((req.method === "GET" || req.method === "HEAD") && (path === "/" || path === "/index.html")) {
+      renewPreview();
       return await sendFile(req, res, join(DIST, "index.html"), (size) => {
         const encoding = negotiateAssetEncoding(req, ".html", size);
         return {
@@ -152,6 +158,7 @@ const server = createServer(async (req, res) => {
       });
     }
     if ((req.method === "GET" || req.method === "HEAD") && path.startsWith("/assets/")) {
+      renewPreview();
       const asset = resolve(DIST, "." + decodeURIComponent(path));
       if (!asset.startsWith(ASSETS + sep)) return json(res, 403, { error: "Invalid asset path" });
       const ext = extname(asset);
@@ -170,6 +177,7 @@ const server = createServer(async (req, res) => {
     if (!authorized) return json(res, 403, { error: "Invalid token" });
 
     if (req.method === "GET" && path === "/file") {
+      renewPreview();
       return await sendFile(req, res, filePath, (size) => {
         const gzip = !alreadyGzipped && url.searchParams.get("gzip") === "1" && size >= FILE_GZIP_MIN_BYTES;
         return {
@@ -183,6 +191,7 @@ const server = createServer(async (req, res) => {
       });
     }
     if (req.method === "GET" && path === "/api/ping") {
+      renewPreview();
       return json(res, 200, { ok: true, version: 1 });
     }
     if (req.method === "GET" && path === "/api/state") {
@@ -190,6 +199,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, loadState);
     }
     if (req.method === "POST" && path === "/api/state") {
+      renewPreview();
       const state = JSON.parse((await readBody(req)).toString("utf8"));
       if (typeof state?.loaded !== "boolean" || (state.error !== null && typeof state.error !== "string")) {
         return json(res, 400, { error: "Invalid load state" });
@@ -198,6 +208,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (req.method === "POST" && path === "/api/save") {
+      renewPreview();
       const name = decodeURIComponent(String(req.headers["x-file-name"] || "bioviewer.png"));
       const filename = name.replace(/[^\w.\- ()[\]]/g, "_");
       if (!filename || filename === "." || filename === "..") return json(res, 400, { error: "Invalid export name" });
@@ -208,7 +219,13 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { path: out });
     }
     if (req.method === "POST" && path === "/api/shutdown") {
-      res.once("finish", () => process.exit(0));
+      const delayMs = Math.min(30000, Math.max(0, Number(url.searchParams.get("delay") || 0) || 0));
+      if (delayMs > 0) {
+        clearTimeout(shutdownTimer);
+        shutdownTimer = setTimeout(() => process.exit(0), delayMs);
+      } else {
+        res.once("finish", () => process.exit(0));
+      }
       return json(res, 200, { ok: true });
     }
 

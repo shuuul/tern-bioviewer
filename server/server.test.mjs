@@ -208,7 +208,7 @@ test("preview state is isolated, and the process expires when the block stops po
   assert.deepEqual(await two.exited, [0, null]);
 });
 
-test("authenticated shutdown stops a running preview", async (t) => {
+test("authenticated shutdown stops a running preview, and delayed shutdown cancels on reload", async (t) => {
   const { address, exited } = await startPreview(t, smallFile);
   const denied = await call({ port: address.port, path: "/api/shutdown", method: "POST" });
   assert.equal(denied.status, 403);
@@ -216,6 +216,21 @@ test("authenticated shutdown stops a running preview", async (t) => {
   assert.equal(accepted.status, 200);
   assert.deepEqual(JSON.parse(accepted.body), { ok: true });
   assert.deepEqual(await exited, [0, null]);
+
+  const delayed = await startPreview(t, smallFile);
+  const scheduled = await call({ ...delayed.address, path: "/api/shutdown?delay=250", method: "POST" });
+  assert.equal(scheduled.status, 200);
+  // A reload/ping cancels the delayed shutdown so Cmd+R keeps the preview alive.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const ping = await call({ ...delayed.address, path: "/api/ping" });
+  assert.equal(ping.status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  const stillAlive = await call({ ...delayed.address, path: "/api/ping" });
+  assert.equal(stillAlive.status, 200);
+  // Scheduling again without a subsequent ping exits after the delay.
+  const finalShutdown = await call({ ...delayed.address, path: "/api/shutdown?delay=150", method: "POST" });
+  assert.equal(finalShutdown.status, 200);
+  assert.deepEqual(await delayed.exited, [0, null]);
 });
 
 test("exports write sanitized names under the save directory", async () => {

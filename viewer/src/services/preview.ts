@@ -62,6 +62,7 @@ export async function loadPreview(
   }
 
   const label = decodeURIComponent(encodedLabel);
+  document.title = label;
   const contentLength = Number(response.headers.get("content-length") || 0);
   const totalBytes = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : null;
   onProgress?.(`Downloading ${label}…`);
