@@ -19,6 +19,8 @@ import path from "node:path";
 const TERN_APP =
   process.env.BIOVIEWER_TERN_APP || "/Applications/Tern.app/Contents/MacOS/tern";
 const TERN_CLI = process.env.BIOVIEWER_TERN || "tern";
+const STRICT_PINCH =
+  process.argv.includes("--strict-pinch") || process.env.BIOVIEWER_STRICT_PINCH === "1";
 const SETTINGS_PATH =
   process.platform === "darwin"
     ? path.join(os.homedir(), "Library/Application Support/Tern/settings.json")
@@ -60,10 +62,12 @@ function ctl(...args) {
   return JSON.parse(res.stdout);
 }
 
+const WEB_PAGE_SEL = ".tn-pane.on .kit-web-page";
+
 function webEval(fnSource) {
   const res = ctl(
     "webcall",
-    ".kit-web-page",
+    WEB_PAGE_SEL,
     JSON.stringify({ op: "eval", function: fnSource }),
   );
   assert.equal(res.ok, true, `webcall eval failed: ${JSON.stringify(res)}`);
@@ -73,7 +77,7 @@ function webEval(fnSource) {
 function webInput(events) {
   const res = ctl(
     "webcall",
-    ".kit-web-page",
+    WEB_PAGE_SEL,
     JSON.stringify({ op: "input", events }),
   );
   assert.equal(res.ok, true, `webcall input failed: ${JSON.stringify(res)}`);
@@ -90,6 +94,14 @@ function cameraDistance(cam) {
 
 function vecDist(a, b) {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function getBioViewerWebview() {
+  const stats = ctl("stats");
+  const ws = (stats.webviews || []).filter((w) =>
+    String(w.element || "").includes("kit-web-page"),
+  );
+  return ws.find((w) => w.title === "bv-gesture-check") ?? ws[ws.length - 1] ?? null;
 }
 
 async function getCamera() {
@@ -142,19 +154,41 @@ try {
   // 1. Check .kit-web-bar is hidden on BioViewer tab
   const barBio = ctl("tree", ".kit-web-bar");
   assert.equal(barBio.count, 0, "Expected .kit-web-bar to be hidden on BioViewer tab");
-  const pageTree = ctl("tree", ".kit-web-page");
-  assert.equal(pageTree.count, 1, "Expected one .kit-web-page");
+  const pageTree = ctl("tree", WEB_PAGE_SEL);
+  assert.equal(pageTree.count, 1, "Expected one active .kit-web-page");
   const [px, py, pw, ph] = pageTree.nodes[0].rect;
   const hostCx = Math.round(px + pw * 0.5);
   const hostCy = Math.round(py + ph * 0.4);
   console.log("PASS 1: .kit-web-bar hidden on BioViewer tab");
 
-  // 2. Outer Tern gesture isolation (pinch / ctrl+wheel / swipe must not change font_size or navigate)
+  // 2. Outer Tern gesture isolation (ctrl+wheel / swipe / pinch must not change Tern font_size or navigate;
+  //    also explicitly inspect WKWebView pageZoom and whether outer pinch reaches WebView JS)
   const urlBefore = webEval("() => location.href");
-  ctl("pinch", String(hostCx), String(hostCy), "1.5", "steps", "6");
+  webEval(`() => {
+    window.__bvPinchEvents = 0;
+    const bump = (e) => {
+      if (e.type.startsWith("gesture") || e.ctrlKey) window.__bvPinchEvents++;
+    };
+    for (const ev of ["wheel", "gesturestart", "gesturechange", "gestureend"]) {
+      window.addEventListener(ev, bump, { capture: true, passive: true });
+    }
+    return true;
+  }`);
+
+  const wvBeforeOuter = getBioViewerWebview();
+  const pageZoomBefore = wvBeforeOuter?.pageZoom ?? 1;
+
   ctl("move", String(hostCx), String(hostCy));
   ctl("wheel", "0", "-60", "ctrl");
   ctl("swipe", "left", String(hostCx), String(hostCy));
+  await sleep(250);
+  const pageZoomAfterWheelSwipe = getBioViewerWebview()?.pageZoom ?? 1;
+  assert.ok(
+    Math.abs(pageZoomAfterWheelSwipe - pageZoomBefore) < 0.01,
+    `Outer ctrl+wheel/swipe mutated WebView pageZoom (${pageZoomBefore} -> ${pageZoomAfterWheelSwipe})`,
+  );
+
+  ctl("pinch", String(hostCx), String(hostCy), "1.5", "steps", "6");
   await sleep(300);
   const fontAfterOuter = readFontSize();
   assert.equal(
@@ -167,7 +201,25 @@ try {
     urlBefore,
     "Outer gesture navigated BioViewer away from its URL",
   );
-  console.log("PASS 2: Outer Tern gestures isolated (font_size unchanged, no navigation)");
+  const pageZoomAfterPinch = getBioViewerWebview()?.pageZoom ?? 1;
+  const pinchEventsReachedJs = webEval("() => window.__bvPinchEvents ?? 0");
+  const pinchInterceptedByTern =
+    Math.abs(pageZoomAfterPinch - pageZoomBefore) > 0.01 && pinchEventsReachedJs === 0;
+  if (pinchInterceptedByTern) {
+    const msg =
+      `Tern Browser Block intercepted outer pinch into WKWebView pageZoom ` +
+      `(${pageZoomBefore.toFixed(2)} -> ${pageZoomAfterPinch.toFixed(2)}) with 0 events reaching WebView JS`;
+    if (STRICT_PINCH) {
+      assert.fail(msg);
+    }
+    console.warn(`WARN 2b (known Tern Browser Block limitation): ${msg}`);
+    // Restore pageZoom to 1.0 so subsequent canvas hit-testing is unaffected.
+    ctl("pinch", String(hostCx), String(hostCy), String((pageZoomBefore / pageZoomAfterPinch).toFixed(3)), "steps", "4");
+    await sleep(200);
+  }
+  console.log(
+    `PASS 2: Outer Tern UI isolated (font_size unchanged, no navigation, pageZoom=${pageZoomBefore.toFixed(2)}->${pageZoomAfterPinch.toFixed(2)}, jsPinchEvents=${pinchEventsReachedJs})`,
+  );
 
   // Locate an uncovered point on <canvas> (compact panels can overlay the lower half)
   const canvasBox = webEval(`() => {
