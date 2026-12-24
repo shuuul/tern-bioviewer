@@ -1,6 +1,6 @@
 {
   "name": "tern-bioviewer",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "license": "MIT",
   "description": "MolStudio file previews for local and remote Tern sessions",

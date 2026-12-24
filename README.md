@@ -152,7 +152,7 @@ annotated `vMAJOR.MINOR.PATCH` tag for the release commit, then manually run
 the Release workflow from that tag:
 
 ```sh
-gh workflow run release.yml --ref v0.2.0
+gh workflow run release.yml --ref v0.3.0
 ```
 
 The workflow runs the checks and puts one portable archive on a draft GitHub
