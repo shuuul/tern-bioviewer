@@ -391,6 +391,13 @@ tern.on("window_start", function(cx: WindowCx)
 	syncBrowserChrome(cx)
 end)
 
+-- Re-sync immediately after plugin reload (`window_start` only runs once per window).
+tern.timer(0, function(cx: WindowCx?)
+	if cx ~= nil then
+		syncBrowserChrome(cx)
+	end
+end)
+
 tern.on("focus", function(_ev: FocusEvent, cx: WindowCx)
 	syncBrowserChrome(cx)
 end)
