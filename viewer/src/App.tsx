@@ -16,6 +16,26 @@ import { apiFetch, apiUrl, VIEWER_ID } from "./shared/token";
 const HEARTBEAT_MS = 20_000;
 const SHUTDOWN_DELAY_MS = 3_000;
 
+interface WebKitGestureEvent extends Event {
+  readonly scale?: number;
+  readonly rotation?: number;
+  readonly clientX?: number;
+  readonly clientY?: number;
+}
+
+function findCanvasTarget(
+  target: EventTarget | null,
+  clientX?: number,
+  clientY?: number,
+): HTMLCanvasElement | null {
+  if (target instanceof HTMLCanvasElement) return target;
+  if (typeof clientX === "number" && typeof clientY === "number") {
+    const hit = document.elementFromPoint(clientX, clientY);
+    if (hit instanceof HTMLCanvasElement) return hit;
+  }
+  return null;
+}
+
 export function App() {
   const theme = useTheme();
   const [customColors, setCustomColors] = useState<string[]>([]);
@@ -106,23 +126,103 @@ export function App() {
       }
     };
 
-    const preventPageZoom = (event: Event) => {
-      event.preventDefault();
+    // Bridge macOS trackpad pinch (`ctrl+wheel` or WebKit `gesturechange`) into
+    // Mol*'s 3D canvas zoom: Mol* ignores `ctrlKey: true` wheel events and does
+    // not subscribe to WebKit `gesturechange`, while preventing default stops
+    // the browser from zooming the HTML page.
+    let bridging = false;
+    let lastCtrlWheelAt = 0;
+    let lastGestureScale = 1;
+
+    const dispatchCanvasZoom = (
+      canvas: HTMLCanvasElement,
+      clientX: number,
+      clientY: number,
+      deltaY: number,
+      deltaMode = 0,
+    ) => {
+      if (!Number.isFinite(deltaY) || deltaY === 0) return;
+      bridging = true;
+      try {
+        canvas.dispatchEvent(
+          new WheelEvent("wheel", {
+            bubbles: true,
+            cancelable: true,
+            clientX,
+            clientY,
+            deltaX: 0,
+            deltaY,
+            deltaMode,
+            ctrlKey: false,
+          }),
+        );
+      } finally {
+        bridging = false;
+      }
     };
+
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      const ge = event as WebKitGestureEvent;
+      lastGestureScale = typeof ge.scale === "number" && ge.scale > 0 ? ge.scale : 1;
+    };
+
+    const onGestureChange = (event: Event) => {
+      event.preventDefault();
+      if (performance.now() - lastCtrlWheelAt < 80) return;
+      const ge = event as WebKitGestureEvent;
+      const scale = typeof ge.scale === "number" && ge.scale > 0 ? ge.scale : 0;
+      if (scale <= 0 || lastGestureScale <= 0) return;
+      const deltaY = Math.log(lastGestureScale / scale) * 320;
+      lastGestureScale = scale;
+      const canvas =
+        findCanvasTarget(event.target, ge.clientX, ge.clientY) ??
+        (event.target === window || event.target === document
+          ? document.querySelector("canvas")
+          : null);
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const cx = typeof ge.clientX === "number" ? ge.clientX : rect.left + rect.width / 2;
+      const cy = typeof ge.clientY === "number" ? ge.clientY : rect.top + rect.height / 2;
+      dispatchCanvasZoom(canvas, cx, cy, deltaY, 0);
+    };
+
+    const onGestureEnd = (event: Event) => {
+      event.preventDefault();
+      lastGestureScale = 1;
+    };
+
     const onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey) event.preventDefault();
+      if (bridging || !event.ctrlKey) return;
+      event.preventDefault();
+      lastCtrlWheelAt = performance.now();
+      const canvas = findCanvasTarget(event.target, event.clientX, event.clientY);
+      if (!canvas) return;
+      event.stopImmediatePropagation();
+      dispatchCanvasZoom(canvas, event.clientX, event.clientY, event.deltaY * 3, event.deltaMode);
+    };
+
+    // Read-only camera probe used by automated Tern gesture verification.
+    const debugHost = window as unknown as {
+      __bioviewer?: { getCamera: () => unknown };
+    };
+    debugHost.__bioviewer = {
+      getCamera: () => activeStudioRef.current?.getCamera() ?? null,
     };
 
     window.addEventListener("pagehide", onPageHide);
-    window.addEventListener("gesturestart", preventPageZoom, { passive: false });
-    window.addEventListener("gesturechange", preventPageZoom, { passive: false });
-    window.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("gesturestart", onGestureStart, { passive: false, capture: true });
+    window.addEventListener("gesturechange", onGestureChange, { passive: false, capture: true });
+    window.addEventListener("gestureend", onGestureEnd, { passive: false, capture: true });
+    window.addEventListener("wheel", onWheel, { passive: false, capture: true });
     return () => {
       window.clearInterval(heartbeat);
       window.removeEventListener("pagehide", onPageHide);
-      window.removeEventListener("gesturestart", preventPageZoom);
-      window.removeEventListener("gesturechange", preventPageZoom);
-      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("gesturestart", onGestureStart, true);
+      window.removeEventListener("gesturechange", onGestureChange, true);
+      window.removeEventListener("gestureend", onGestureEnd, true);
+      window.removeEventListener("wheel", onWheel, true);
+      delete debugHost.__bioviewer;
     };
   }, []);
 

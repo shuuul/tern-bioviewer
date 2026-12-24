@@ -12,7 +12,8 @@
     "watch": "node esbuild.js --watch",
     "serve": "node server/serve.mjs",
     "test": "node --test server/*.test.mjs",
-    "typecheck": "tsc -p viewer/tsconfig.json"
+    "typecheck": "tsc -p viewer/tsconfig.json",
+    "verify:gestures": "node scripts/verify-gestures.mjs"
   },
   "devDependencies": {
     "@types/react": "^19.3.4",

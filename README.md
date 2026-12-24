@@ -137,7 +137,13 @@ tern plugin link plugin
 npm run typecheck
 npm run build
 npm test
+npm run verify:gestures
 ```
+
+`npm run verify:gestures` drives a live Tern window (`tern --control`) to verify
+URL-bar hiding, outer Tern gesture isolation (`font_size` unchanged), and
+two-finger scroll / pinch (`ctrl+wheel` & WebKit `gesturechange`) / drag
+passthrough into MolStudio's 3D camera.
 
 ### Releases
 
