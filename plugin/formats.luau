@@ -1,8 +1,12 @@
 --!strict
 local formats: { [string]: boolean } = {
-	pdb = true, ent = true, cif = true, mmcif = true, mcif = true,
+	pdb = true, ent = true, cif = true, mmcif = true, mcif = true, bcif = true,
+	gro = true, xyz = true, pqr = true,
 	mrc = true, map = true, ccp4 = true,
-	sdf = true, sd = true, mol = true, mol2 = true, pdbqt = true, cmm = true,
+	dsn6 = true, brix = true, cube = true, cub = true, dx = true, dscif = true,
+	mtz = true, sfcif = true, sf = true,
+	sdf = true, sd = true, mol = true, mol2 = true, pdbqt = true,
+	cmm = true, pse = true,
 }
 
 local function supported(path: string): boolean

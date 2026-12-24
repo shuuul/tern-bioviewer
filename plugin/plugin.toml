@@ -1,7 +1,7 @@
 schema = 1
 id = "bioviewer"
 name = "BioViewer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Compact previews for local and remote structure, map, and marker files."
 icon = "box"
 host = "host.luau"
@@ -12,12 +12,18 @@ styles = ["preview.css"]
 id = "viewer"
 title = "BioViewer"
 files = [
-  "*.pdb", "*.ent", "*.cif", "*.mmcif", "*.mcif",
+  "*.pdb", "*.ent", "*.cif", "*.mmcif", "*.mcif", "*.bcif",
+  "*.gro", "*.xyz", "*.pqr",
   "*.mrc", "*.map", "*.ccp4",
+  "*.dsn6", "*.brix", "*.cube", "*.cub", "*.dx", "*.dscif",
+  "*.mtz", "*.sfcif", "*.sf",
   "*.sdf", "*.sd", "*.mol", "*.mol2", "*.pdbqt",
-  "*.cmm",
-  "*.pdb.gz", "*.ent.gz", "*.cif.gz", "*.mmcif.gz", "*.mcif.gz",
+  "*.cmm", "*.pse",
+  "*.pdb.gz", "*.ent.gz", "*.cif.gz", "*.mmcif.gz", "*.mcif.gz", "*.bcif.gz",
+  "*.gro.gz", "*.xyz.gz", "*.pqr.gz",
   "*.mrc.gz", "*.map.gz", "*.ccp4.gz",
+  "*.dsn6.gz", "*.brix.gz", "*.cube.gz", "*.cub.gz", "*.dx.gz", "*.dscif.gz",
+  "*.mtz.gz", "*.sfcif.gz", "*.sf.gz",
   "*.sdf.gz", "*.sd.gz", "*.mol.gz", "*.mol2.gz", "*.pdbqt.gz",
-  "*.cmm.gz",
+  "*.cmm.gz", "*.pse.gz",
 ]

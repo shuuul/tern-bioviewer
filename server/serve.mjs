@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { createGzip } from "node:zlib";
+import { constants as zlibConstants, createBrotliCompress, createGzip } from "node:zlib";
 
 const DIST = fileURLToPath(new URL("../viewer/dist", import.meta.url));
 const ASSETS = join(DIST, "assets");
@@ -17,17 +17,24 @@ const SAVE_DIR = process.env.BIOVIEWER_SAVE_DIR ||
 const PORT = Number(process.env.BIOVIEWER_PORT || 0);
 const PREVIEW_IDLE_MS = Number(process.env.BIOVIEWER_PREVIEW_IDLE_MS || 0);
 const TOKEN = process.env.BIOVIEWER_TOKEN || randomBytes(16).toString("hex");
-const GZIP_MIN_BYTES = 1024 * 1024;
+const FILE_GZIP_MIN_BYTES = 16 * 1024;
+const ASSET_COMPRESS_MIN_BYTES = 1024;
+const COMPRESSIBLE_ASSET_EXTS = new Set([".html", ".js", ".css", ".wasm", ".svg"]);
 
 const FORMATS = new Map(Object.entries({
-  pdb: "pdb", ent: "pdb", cif: "mmcif", mmcif: "mmcif", mcif: "mmcif",
+  pdb: "pdb", ent: "pdb", cif: "mmcif", mmcif: "mmcif", mcif: "mmcif", bcif: "bcif",
+  gro: "gro", xyz: "xyz", pqr: "pqr",
   mrc: "ccp4", map: "ccp4", ccp4: "ccp4",
-  sdf: "sdf", sd: "sdf", mol: "mol", mol2: "mol2", pdbqt: "pdbqt", cmm: "cmm",
+  dsn6: "dsn6", brix: "dsn6", cube: "cube", cub: "cube", dx: "dx", dscif: "dscif",
+  mtz: "mtz", sfcif: "sfcif", sf: "sfcif",
+  sdf: "sdf", sd: "sdf", mol: "mol", mol2: "mol2", pdbqt: "pdbqt",
+  cmm: "cmm", pse: "pse",
 }));
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
+  ".wasm": "application/wasm",
   ".png": "image/png",
   ".svg": "image/svg+xml",
   ".woff": "font/woff",
@@ -43,8 +50,9 @@ if (!filePath || !isAbsolute(filePath)) {
 const fileName = basename(filePath);
 const alreadyGzipped = extname(fileName).toLowerCase() === ".gz";
 const name = alreadyGzipped ? fileName.slice(0, -3) : fileName;
-const extension = extname(name);
-const format = FORMATS.get(extension.slice(1).toLowerCase());
+const isSfCif = name.toLowerCase().endsWith(".sf.cif");
+const extension = isSfCif ? ".sf.cif" : extname(name);
+const format = isSfCif ? "sfcif" : FORMATS.get(extension.slice(1).toLowerCase());
 if (!format) {
   console.error(`bioviewer-server: unsupported file type: ${fileName}`);
   process.exit(1);
@@ -82,7 +90,15 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-async function sendFile(res, path, headers) {
+function negotiateAssetEncoding(req, ext, size) {
+  if (size < ASSET_COMPRESS_MIN_BYTES || !COMPRESSIBLE_ASSET_EXTS.has(ext)) return null;
+  const accept = String(req.headers["accept-encoding"] || "").toLowerCase();
+  if (/\bbr\b/.test(accept)) return "br";
+  if (/\bgzip\b/.test(accept)) return "gzip";
+  return null;
+}
+
+async function sendFile(req, res, path, headers) {
   // Open first so a disappeared file gets an HTTP error, and use one handle
   // for both size and content. O_NONBLOCK lets us reject special files.
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -92,11 +108,29 @@ async function sendFile(res, path, headers) {
       json(res, 400, { error: "Not a regular file: " + basename(path) });
       return;
     }
-    const { gzip, ...responseHeaders } = headers(info.size);
-    res.writeHead(200, { ...responseHeaders, ...(gzip ? {} : { "content-length": info.size }) });
+    const { compress, ...responseHeaders } = headers(info.size);
+    res.writeHead(200, { ...responseHeaders, ...(compress ? {} : { "content-length": info.size }) });
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
     const stream = handle.createReadStream({ autoClose: false });
-    if (gzip) await pipeline(stream, createGzip({ level: 1 }), res);
-    else await pipeline(stream, res);
+    if (compress === "br") {
+      await pipeline(
+        stream,
+        createBrotliCompress({
+          params: {
+            [zlibConstants.BROTLI_PARAM_QUALITY]: 6,
+            [zlibConstants.BROTLI_PARAM_SIZE_HINT]: info.size,
+          },
+        }),
+        res,
+      );
+    } else if (compress === "gzip") {
+      await pipeline(stream, createGzip({ level: 6 }), res);
+    } else {
+      await pipeline(stream, res);
+    }
   } finally {
     await handle.close();
   }
@@ -106,27 +140,40 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
     const path = url.pathname;
-    if (req.method === "GET" && (path === "/" || path === "/index.html")) {
-      return await sendFile(res, join(DIST, "index.html"), () => ({
-        "content-type": MIME_TYPES[".html"],
-      }));
+    if ((req.method === "GET" || req.method === "HEAD") && (path === "/" || path === "/index.html")) {
+      return await sendFile(req, res, join(DIST, "index.html"), (size) => {
+        const encoding = negotiateAssetEncoding(req, ".html", size);
+        return {
+          compress: encoding,
+          "content-type": MIME_TYPES[".html"],
+          "cache-control": "no-cache",
+          ...(encoding ? { "content-encoding": encoding, vary: "accept-encoding" } : {}),
+        };
+      });
     }
-    if (req.method === "GET" && path.startsWith("/assets/")) {
+    if ((req.method === "GET" || req.method === "HEAD") && path.startsWith("/assets/")) {
       const asset = resolve(DIST, "." + decodeURIComponent(path));
       if (!asset.startsWith(ASSETS + sep)) return json(res, 403, { error: "Invalid asset path" });
-      return await sendFile(res, asset, () => ({
-        "content-type": MIME_TYPES[extname(asset)] ?? "application/octet-stream",
-      }));
+      const ext = extname(asset);
+      return await sendFile(req, res, asset, (size) => {
+        const encoding = negotiateAssetEncoding(req, ext, size);
+        return {
+          compress: encoding,
+          "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
+          "cache-control": "public, max-age=3600",
+          ...(encoding ? { "content-encoding": encoding, vary: "accept-encoding" } : {}),
+        };
+      });
     }
 
     const authorized = url.searchParams.get("token") === TOKEN || req.headers["x-bioviewer-token"] === TOKEN;
     if (!authorized) return json(res, 403, { error: "Invalid token" });
 
     if (req.method === "GET" && path === "/file") {
-      return await sendFile(res, filePath, (size) => {
-        const gzip = !alreadyGzipped && url.searchParams.get("gzip") === "1" && size >= GZIP_MIN_BYTES;
+      return await sendFile(req, res, filePath, (size) => {
+        const gzip = !alreadyGzipped && url.searchParams.get("gzip") === "1" && size >= FILE_GZIP_MIN_BYTES;
         return {
-          gzip,
+          compress: gzip ? "gzip" : null,
           "content-type": "application/octet-stream",
           "cache-control": "no-store",
           "x-file-format": format,

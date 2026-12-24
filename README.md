@@ -1,18 +1,34 @@
 # BioViewer for Tern
 
-BioViewer opens structure, EM density, small molecule, and Chimera marker files
-in an embedded MolStudio preview. Tern keeps the preview beside your work and
-renders it in the window's WebView.
+BioViewer opens structure, cryo-EM, crystallography, small molecule, Chimera
+marker, and sandboxed read-only PyMOL `.pse` files in a clean, full-pane
+MolStudio WebView (no extra server chrome or classic viewer). Tern keeps the
+preview beside your work and renders it locally.
 
 ![The 6GIQ structure in MolStudio, filling a zoomed Tern pane beside the Files tree](docs/screenshots/tern-preview.jpeg)
 
 ## Key features
 
-- **File previews** open in a Tern pane and resize with it. MolStudio provides
-  controls for representations, colors, opacity, and image exports.
-- **Remote files** are served from their source host and rendered in the local
-  Tern window. Large files are compressed in transit.
-- **Agent access** lets a terminal agent or Carly open a specific file.
+- **Full-pane MolStudio 0.7 preview**: Opens directly inside a Tern pane with no
+  extra header/footer chrome. Includes 11 representations (with WASM Molecular
+  and Gaussian surfaces), named selections & pocket zones, ESP/MLP/field
+  mapping, non-covalent interactions, 3D measurements & callout labels, clipping
+  planes with GPU capping & 2D/3D volume slices, Saved Scenes & storyboards, and
+  the `Cmd+K` command palette.
+- **Built-in WASM analysis engines**: Ships all six MolStudio WebAssembly
+  engines and workers (surface/superposition/morph, metrics/volume ops/SASA/
+  Jiggle Fit/waters/pockets, FlashVESPER Mode B map fitting, crystallography
+  MTZ/SF-CIF 3D FFT, MD trajectory decoding, and optional DAQ cryo-EM
+  validation) alongside publication PNG/TIFF/JPEG, MP4/WebM, 3D geometry, and
+  Blender exports.
+- **Extended databases & docking/Cryo-EM tools**: Fetch PDB, X-ray Density,
+  AlphaFold DB, EMDB, PubChem, PDB CCD, SMILES 3D, and ESM Atlas from the `+`
+  menu, browse `.pdbqt`/`.sdf` docking poses and biological assemblies, or
+  inspect RELION `.star`/CryoSPARC `.cs`/`.mrcs` 2D classes.
+- **Remote files & agent access**: Serves viewer assets with Brotli/gzip HTTP
+  compression and source files over Tern's forwarded loopback connection with
+  automatic gzip for >=16 KiB payloads, and lets terminal agents (`tern open`)
+  or Carly open files directly.
 
 ## Open a file
 
@@ -43,10 +59,12 @@ calling the export.
 
 | Type | Extensions |
 | --- | --- |
-| Structures | `.pdb`, `.ent`, `.cif`, `.mmcif`, `.mcif` |
-| Density maps | `.mrc`, `.map`, `.ccp4` |
+| Structures | `.pdb`, `.ent`, `.cif`, `.mmcif`, `.mcif`, `.bcif`, `.gro`, `.xyz`, `.pqr` |
+| Density & field maps | `.mrc`, `.map`, `.ccp4`, `.dsn6`, `.brix`, `.cube`, `.cub`, `.dx`, `.dscif` |
+| Crystallographic data | `.mtz`, `.sfcif`, `.sf`, `.sf.cif` |
 | Small molecules | `.sdf`, `.sd`, `.mol`, `.mol2`, `.pdbqt` |
 | Chimera markers | `.cmm` |
+| PyMOL sessions | `.pse` (sandboxed read-only import; no Python execution) |
 
 All listed formats also accept a `.gz` suffix.
 
@@ -54,10 +72,12 @@ All listed formats also accept a `.gz` suffix.
 
 Install BioViewer on the machine running the Tern window and on every source
 host. Browse the remote host's Files pane and open a file there. Tern forwards
-the source host's loopback HTTP through its existing connection. The source
-streams gzip at level 1 for uncompressed files of at least 1 MiB, including
-local previews. Smaller files and existing gzip files are sent unchanged.
-The local WebView inflates the payload before MolStudio loads it.
+the source host's loopback HTTP through its existing connection. Viewer assets
+(`.js`, `.css`, `.wasm`) are streamed with Brotli or gzip HTTP compression, and
+the source host streams gzip at level 6 for uncompressed data files of at least
+16 KiB (including local previews). Smaller files and existing `.gz` files are
+sent unchanged. The local WebView inflates the payload before MolStudio loads
+it.
 
 Remote forwarding must be allowed by the host's `access.toml`. Tern activates
 pointer input after a click in the preview and suspends an unfocused WebView
@@ -109,9 +129,9 @@ tern plugin link plugin
 ## Development checks
 
 ```sh
-npm test
 npm run typecheck
 npm run build
+npm test
 ```
 
 ### Releases
@@ -121,7 +141,7 @@ annotated `vMAJOR.MINOR.PATCH` tag for the release commit, then manually run
 the Release workflow from that tag:
 
 ```sh
-gh workflow run release.yml --ref v0.1.0
+gh workflow run release.yml --ref v0.2.0
 ```
 
 The workflow runs the checks and puts one portable archive on a draft GitHub
@@ -144,5 +164,7 @@ on stdin and returns an authenticated local endpoint.
 
 ## License
 
-BioViewer is distributed under the [MIT license](LICENSE). Release archives
-include notices for the bundled WebView dependencies.
+BioViewer glue code in this repository is distributed under the [MIT license](LICENSE).
+Release archives bundle compiled `@molstudio/core`, `@molstudio/react`, and
+`@molstudio/flashvesper` artifacts (academic and non-profit research licenses;
+see `THIRD_PARTY_NOTICES.txt` in the built bundle).

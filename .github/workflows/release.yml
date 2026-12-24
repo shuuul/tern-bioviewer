@@ -40,9 +40,9 @@ jobs:
       - name: Build and package
         run: |
           npm ci --no-audit --no-fund
-          npm test
           npm run typecheck
           npm run build
+          npm test
           ./scripts/package-plugin.sh "$RUNNER_TEMP/bioviewer"
           tar -czf "$RUNNER_TEMP/bioviewer.tar.gz" -C "$RUNNER_TEMP" bioviewer
           tar -tzf "$RUNNER_TEMP/bioviewer.tar.gz"

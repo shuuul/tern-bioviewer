@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { request } from "node:http";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LAUNCH = join(HERE, "launch.mjs");
@@ -114,7 +114,7 @@ test("asset requests stay within viewer/dist/assets", async () => {
 });
 
 test("larger files stream as gzip on request, and uppercase .GZ streams unchanged", async (t) => {
-  const bytes = Buffer.alloc(1024 * 1024, 0x42);
+  const bytes = Buffer.alloc(32 * 1024, 0x42);
   const rawFile = join(dataDir, "large + sample.mrc");
   const gzFile = `${rawFile}.GZ`;
   const existingGzip = gzipSync(bytes, { level: 9 });
@@ -141,6 +141,39 @@ test("larger files stream as gzip on request, and uppercase .GZ streams unchange
   assert.equal(existing.headers["x-file-gzipped"], "1");
   assert.equal(Number(existing.headers["content-length"]), existingGzip.byteLength);
   assert.deepEqual(existing.body, existingGzip);
+});
+
+test("viewer assets negotiate brotli/gzip compression and support HEAD", async () => {
+  const rawRes = await call({ port: endpoint.port, path: "/assets/app.css" });
+  assert.equal(rawRes.status, 200);
+  assert.equal(rawRes.headers["content-encoding"], undefined);
+  assert.equal(rawRes.headers["cache-control"], "public, max-age=3600");
+
+  const gzRes = await call({
+    port: endpoint.port,
+    path: "/assets/app.css",
+    headers: { "accept-encoding": "gzip, deflate" },
+  });
+  assert.equal(gzRes.status, 200);
+  assert.equal(gzRes.headers["content-encoding"], "gzip");
+  assert.equal(gzRes.headers["vary"], "accept-encoding");
+  assert.ok(gzRes.body.length < rawRes.body.length);
+  assert.deepEqual(gunzipSync(gzRes.body), rawRes.body);
+
+  const brRes = await call({
+    port: endpoint.port,
+    path: "/assets/app.css",
+    headers: { "accept-encoding": "gzip, deflate, br" },
+  });
+  assert.equal(brRes.status, 200);
+  assert.equal(brRes.headers["content-encoding"], "br");
+  assert.equal(brRes.headers["vary"], "accept-encoding");
+  assert.ok(brRes.body.length < gzRes.body.length);
+  assert.deepEqual(brotliDecompressSync(brRes.body), rawRes.body);
+
+  const headRes = await call({ port: endpoint.port, path: "/assets/app.css", method: "HEAD" });
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.body.length, 0);
 });
 
 test("missing and non-regular source files fail with HTTP errors", async (t) => {
@@ -213,6 +246,27 @@ test("tunnel reports an unreachable target and rejects a leading-dash target", (
   });
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /BIOVIEWER_SSH_TARGET/);
+});
+
+test("serves extended formats (mtz, sf.cif, bcif, pse) and WASM assets with proper MIME", async (t) => {
+  for (const [name, expectedFormat, expectedLabel] of [
+    ["reflections.mtz", "mtz", "reflections"],
+    ["1cbs.sf.cif.gz", "sfcif", "1cbs"],
+    ["model.bcif", "bcif", "model"],
+    ["workspace.pse", "pse", "workspace"],
+  ]) {
+    const file = join(dataDir, name);
+    writeFileSync(file, name.endsWith(".gz") ? gzipSync(Buffer.from("data_test\n")) : Buffer.from("TEST"));
+    const { address } = await startPreview(t, file);
+    const res = await call({ ...address, path: "/file?gzip=1" });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers["x-file-format"], expectedFormat);
+    assert.equal(decodeURIComponent(res.headers["x-file-label"]), expectedLabel);
+  }
+  const wasmRes = await call({ port: endpoint.port, path: "/assets/molstudio-metrics.wasm" });
+  assert.equal(wasmRes.status, 200);
+  assert.equal(wasmRes.headers["content-type"], "application/wasm");
+  assert.ok(wasmRes.body.length > 100000);
 });
 
 after(() => {
