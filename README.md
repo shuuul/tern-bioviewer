@@ -9,15 +9,19 @@ preview beside your work and renders it locally.
 
 ## Key features
 
-- **Native Tern Browser Block MolStudio 0.7 preview**: Opens files in a native
-  Tern Browser block so pointer, scroll, and multi-finger trackpad gestures
-  stay inside MolStudio without affecting Tern's global UI or idling out after
-  30 seconds (`⌘R` reload, `⌥⌘I` DevTools, PiP, and multi-tab included).
-  Includes 11 representations (with WASM Molecular and Gaussian surfaces),
-  named selections & pocket zones, ESP/MLP/field mapping, non-covalent
-  interactions, 3D measurements & callout labels, clipping planes with GPU
-  capping & 2D/3D volume slices, Saved Scenes & storyboards, and the `Cmd+K`
-  command palette.
+- **Single BioViewer workspace per Tern tab (native Browser Block)**: Opens
+  files in a native Tern Browser block rendering MolStudio's `<StudioWorkspace>`
+  with its full tab bar, Grid overview, and camera-synced Split View. The
+  Browser block's URL toolbar is hidden automatically whenever a Tern tab shows
+  BioViewer (and restored automatically in tabs with ordinary browser blocks).
+  Opening additional files in the same Tern tab loads them directly into the
+  active BioViewer tab without spawning extra panes or reloading the bundle.
+  Multi-finger trackpad gestures stay inside MolStudio without affecting Tern's
+  global UI or idling out after 30 seconds.
+- **Fast startup & remote compression**: Reuses one shared per-host server on a
+  stable loopback port with build-time Brotli/gzip precompression, fingerprinted
+  immutable asset caching (`app.js`/`app.css`), and streaming gzip (level 6,
+  `>=16 KiB`) for data files.
 - **Built-in WASM analysis engines**: Ships all six MolStudio WebAssembly
   engines and workers (surface/superposition/morph, metrics/volume ops/SASA/
   Jiggle Fit/waters/pockets, FlashVESPER Mode B map fitting, crystallography
@@ -26,12 +30,9 @@ preview beside your work and renders it locally.
   Blender exports.
 - **Extended databases & docking/Cryo-EM tools**: Fetch PDB, X-ray Density,
   AlphaFold DB, EMDB, PubChem, PDB CCD, SMILES 3D, and ESM Atlas from the `+`
-  menu, browse `.pdbqt`/`.sdf` docking poses and biological assemblies, or
-  inspect RELION `.star`/CryoSPARC `.cs`/`.mrcs` 2D classes.
-- **Remote files & agent access**: Serves viewer assets with Brotli/gzip HTTP
-  compression and source files over Tern's forwarded loopback connection with
-  automatic gzip for >=16 KiB payloads, and lets terminal agents (`tern open`)
-  or Carly open files directly.
+  menu, browse host files directly, browse `.pdbqt`/`.sdf` docking poses and
+  biological assemblies, or inspect RELION `.star`/CryoSPARC `.cs`/`.mrcs` 2D
+  classes.
 
 ## Open a file
 

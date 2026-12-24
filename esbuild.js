@@ -1,6 +1,8 @@
 const esbuild = require("esbuild");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 const { writeThirdPartyNotices } = require("./scripts/third-party-notices.cjs");
 
 const production = process.argv.includes("--production");
@@ -39,13 +41,43 @@ function copyWasmAssets() {
   );
 }
 
+function precompressEntryAssets() {
+  for (const name of ["app.js", "app.css"]) {
+    const file = path.join(ASSETS_DIR, name);
+    if (!fs.existsSync(file)) continue;
+    const raw = fs.readFileSync(file);
+    fs.writeFileSync(`${file}.gz`, zlib.gzipSync(raw, { level: 9 }));
+    fs.writeFileSync(
+      `${file}.br`,
+      zlib.brotliCompressSync(raw, {
+        params: {
+          [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+          [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+        },
+      }),
+    );
+  }
+}
+
+function writeFingerprintedIndex() {
+  const hash = crypto.createHash("sha256");
+  for (const name of ["app.js", "app.css"]) {
+    const file = path.join(ASSETS_DIR, name);
+    if (fs.existsSync(file)) hash.update(fs.readFileSync(file));
+  }
+  const buildHash = hash.digest("hex").slice(0, 12);
+  const template = fs.readFileSync(path.join(__dirname, "viewer", "index.html"), "utf8");
+  fs.writeFileSync(path.join(DIST, "index.html"), template.replaceAll("__BUILD_HASH__", buildHash));
+}
+
 const viewerAssets = {
   name: "viewer-assets",
   setup(build) {
     build.onEnd(({ errors, metafile }) => {
       if (errors.length === 0) {
-        fs.copyFileSync(path.join(__dirname, "viewer", "index.html"), path.join(DIST, "index.html"));
         copyWasmAssets();
+        writeFingerprintedIndex();
+        if (production) precompressEntryAssets();
         if (metafile) writeThirdPartyNotices(metafile, __dirname, DIST);
       }
     });

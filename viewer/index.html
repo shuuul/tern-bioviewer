@@ -4,10 +4,18 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BioViewer</title>
-    <link rel="stylesheet" type="text/css" href="/assets/app.css" />
+    <style>
+      html, body, #root { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; }
+      body { background: #141822; color: #c8d0df; font: 500 12px/1.4 system-ui, -apple-system, sans-serif; }
+      @media (prefers-color-scheme: light) { body { background: #f4f6fa; color: #364152; } }
+      .bv-boot { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; gap: 8px; opacity: 0.78; }
+      .bv-boot-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: bv-pulse 1s ease-in-out infinite alternate; }
+      @keyframes bv-pulse { from { opacity: 0.25; } to { opacity: 0.9; } }
+    </style>
+    <link rel="stylesheet" type="text/css" href="/assets/app.css?v=__BUILD_HASH__" />
   </head>
   <body>
-    <div id="root"></div>
-    <script type="text/javascript" src="/assets/app.js"></script>
+    <div id="root"><div class="bv-boot"><span class="bv-boot-dot"></span><span>Loading BioViewer…</span></div></div>
+    <script defer type="text/javascript" src="/assets/app.js?v=__BUILD_HASH__"></script>
   </body>
 </html>

@@ -1,26 +1,26 @@
 #!/usr/bin/env node
 // tern-bioviewer daemon launcher.
 //
-// Finite CLI: reads one JSON job from stdin, starts a detached long-lived
-// child, waits for it to report ready over IPC, prints {"port","token"} on
-// stdout and exits. The child survives (detached session, ignored stdio,
-// unref'd handle) and keeps logging to <dataDir>/<mode>.log.
+// Finite CLI: reads one JSON job from stdin, starts (or reuses) a detached
+// long-lived child, prints {"port","token"} on stdout and exits.
 //
+//   {"mode":"workspace","dataDir":P}
+//     → reuses running shared workspace server if buildHash matches, else
+//       starts node server/serve.mjs in workspace mode on a stable port
 //   {"mode":"serve","dataDir":P,"file":F,"preview":true?}
 //     → node server/serve.mjs, stdout {port, token}
 //   {"mode":"tunnel","target":T,"port":P,"token":K,"dataDir":D}
-//     → node server/tunnel.mjs, stdout {port, token} once an authenticated
-//       /api/ping succeeds through the SSH tunnel
-//
-// Failures go to stderr with a non-zero exit. The child's recent log tail is
-// appended so the caller sees the actionable line, not just "exited".
+//     → node server/tunnel.mjs, stdout {port, token}
 
 import { spawn } from "node:child_process";
-import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const READY_TIMEOUT_MS = Number(process.env.BIOVIEWER_READY_TIMEOUT_MS || 20000);
+const DIST_INDEX = fileURLToPath(new URL("../viewer/dist/index.html", import.meta.url));
 
 function fail(message) {
   console.error(`bioviewer-launch: ${message}`);
@@ -29,6 +29,36 @@ function fail(message) {
 
 if (Number.parseInt(process.versions.node, 10) < 24) {
   fail("Node.js 24 or later is required. Set BIOVIEWER_NODE or update node.path.");
+}
+
+function currentBuildHash() {
+  try {
+    return createHash("sha256").update(readFileSync(DIST_INDEX)).digest("hex").slice(0, 12);
+  } catch {
+    return "dev";
+  }
+}
+
+function httpJson(port, token, path, method = "GET") {
+  return new Promise((resolveReq) => {
+    const req = request(
+      { host: "127.0.0.1", port, path, method, headers: { "x-bioviewer-token": token }, timeout: 1500 },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            resolveReq({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+          } catch {
+            resolveReq(null);
+          }
+        });
+      },
+    );
+    req.on("timeout", () => { req.destroy(); resolveReq(null); });
+    req.on("error", () => resolveReq(null));
+    req.end();
+  });
 }
 
 function readStdin() {
@@ -44,19 +74,54 @@ let job;
 try {
   job = JSON.parse((await readStdin()).trim() || "null");
 } catch (err) {
-  fail(`cannot parse stdin as JSON (${err.message}) — expected {"mode":"serve"|"tunnel",…}`);
+  fail(`cannot parse stdin as JSON (${err.message}) — expected {"mode":"workspace"|"serve"|"tunnel",…}`);
 }
-if (job === null || typeof job !== "object") fail('stdin must be a JSON object, e.g. {"mode":"serve","dataDir":"…","file":"…"}');
+if (job === null || typeof job !== "object") {
+  fail('stdin must be a JSON object, e.g. {"mode":"workspace","dataDir":"…"}');
+}
 
 let script;
 const env = { ...process.env };
 let label;
-if (job.mode === "serve") {
+let workspaceStateFile = null;
+
+if (job.mode === "workspace") {
+  if (typeof job.dataDir !== "string" || !job.dataDir) {
+    fail('"workspace" mode requires "dataDir"');
+  }
+  mkdirSync(job.dataDir, { recursive: true });
+  workspaceStateFile = join(job.dataDir, "workspace.json");
+  const expectedHash = currentBuildHash();
+  if (existsSync(workspaceStateFile)) {
+    try {
+      const saved = JSON.parse(readFileSync(workspaceStateFile, "utf8"));
+      if (Number.isInteger(saved?.port) && typeof saved?.token === "string") {
+        const ping = await httpJson(saved.port, saved.token, "/api/ping");
+        if (ping && ping.status === 200 && ping.body?.ok === true && ping.body?.mode === "workspace") {
+          if (ping.body.buildHash === expectedHash) {
+            console.log(JSON.stringify({ port: saved.port, token: saved.token }));
+            process.exit(0);
+          }
+          // Bundle changed after an upgrade: retire the old workspace daemon so the new one reclaims the stable port.
+          await httpJson(saved.port, saved.token, "/api/shutdown", "POST");
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
+    } catch {}
+  }
+  script = "serve.mjs";
+  label = "workspace";
+  env.BIOVIEWER_MODE = "workspace";
+  env.TERN_PLUGIN_DATA = job.dataDir;
+  delete env.BIOVIEWER_FILE;
+  delete env.BIOVIEWER_PREVIEW_IDLE_MS;
+} else if (job.mode === "serve") {
   if (typeof job.dataDir !== "string" || !job.dataDir) fail('"serve" mode requires "dataDir": directory for server.log and server.pid');
   if (typeof job.file !== "string" || !isAbsolute(job.file)) fail('"serve" mode requires an absolute "file" path');
   script = "serve.mjs";
   label = "server";
   env.BIOVIEWER_FILE = job.file;
+  delete env.BIOVIEWER_MODE;
   if (job.preview === true) {
     env.TERN_PLUGIN_DATA = job.dataDir;
     env.BIOVIEWER_PREVIEW_IDLE_MS ??= "60000";
@@ -76,7 +141,7 @@ if (job.mode === "serve") {
   env.BIOVIEWER_REMOTE_PORT = String(job.port);
   env.BIOVIEWER_TOKEN = job.token;
 } else {
-  fail(`unknown mode ${JSON.stringify(job.mode)} — expected "serve" or "tunnel"`);
+  fail(`unknown mode ${JSON.stringify(job.mode)} — expected "workspace", "serve", or "tunnel"`);
 }
 
 mkdirSync(job.dataDir, { recursive: true });
@@ -85,11 +150,11 @@ const logFd = openSync(logFile, "a");
 
 const scriptPath = fileURLToPath(new URL(`./${script}`, import.meta.url));
 const child = spawn(process.execPath, [scriptPath], {
-  detached: true, // own session: survives this launcher's exit, no setsid(1) needed
+  detached: true,
   env,
   stdio: ["ignore", logFd, logFd, "ipc"],
 });
-closeSync(logFd); // the child holds its own dup of the fd
+closeSync(logFd);
 
 const ready = new Promise((resolvePromise, reject) => {
   const timer = setTimeout(() => {
@@ -101,7 +166,7 @@ const ready = new Promise((resolvePromise, reject) => {
   };
   child.on("message", (msg) => {
     if (msg && msg.ready === true && Number.isInteger(msg.port) && typeof msg.token === "string") {
-      settle(resolvePromise, { port: msg.port, token: msg.token });
+      settle(resolvePromise, { port: msg.port, token: msg.token, buildHash: msg.buildHash });
     }
   });
   child.on("error", (err) => settle(reject, new Error(`cannot spawn ${script}: ${err.message}`)));
@@ -109,12 +174,13 @@ const ready = new Promise((resolvePromise, reject) => {
 });
 
 try {
-  const { port, token } = await ready;
-  if (job.preview !== true) writeFileSync(join(job.dataDir, `${label}.pid`), String(child.pid));
-  // Contract: stdout carries exactly one JSON line, nothing else.
+  const { port, token, buildHash } = await ready;
+  if (workspaceStateFile) {
+    writeFileSync(workspaceStateFile, JSON.stringify({ pid: child.pid, port, token, buildHash }));
+  } else if (job.preview !== true) {
+    writeFileSync(join(job.dataDir, `${label}.pid`), String(child.pid));
+  }
   console.log(JSON.stringify({ port, token }));
-  // Release the child for good: drop IPC and our handle reference so this
-  // process can exit while the daemon keeps running.
   child.disconnect();
   child.unref();
   process.exit(0);

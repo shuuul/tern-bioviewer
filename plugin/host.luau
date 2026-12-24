@@ -221,13 +221,140 @@ local function extractBlockIds(okData: any): { number }
 	return ids
 end
 
--- Window half coordinates per-file servers and remote browser-block navigation
--- on the file's source host.
+-- Shared per-host workspace server state (reused across opens and Tern tabs).
+type WorkspaceEndpoint = { port: number, token: string }
+local workspaceEndpoint: WorkspaceEndpoint? = nil
+local viewerSeq = 0
+
+local function nextViewerId(): string
+	viewerSeq += 1
+	return "v" .. tostring(viewerSeq) .. "-" .. tostring(math.floor(tern.now()))
+end
+
+local function ensureWorkspaceServer(cb: (WorkspaceEndpoint?, string?) -> ())
+	local function startFresh()
+		runtime.launch({ mode = "workspace" }, function(result)
+			if result.status == 0 then
+				local ok, decoded = pcall(tern.json.decode, result.stdout)
+				if ok and type(decoded) == "table" and type(decoded.port) == "number" and type(decoded.token) == "string" then
+					local ep: WorkspaceEndpoint = { port = decoded.port, token = decoded.token }
+					workspaceEndpoint = ep
+					cb(ep, nil)
+					return
+				end
+			end
+			local message = if type(result.stderr) == "string" and result.stderr ~= ""
+				then result.stderr
+				else "Could not start BioViewer workspace server."
+			cb(nil, message)
+		end)
+	end
+
+	local cached = workspaceEndpoint
+	if cached == nil then
+		startFresh()
+		return
+	end
+	tern.fetch("http://127.0.0.1:" .. tostring(cached.port) .. "/api/ping", {
+		headers = { ["x-bioviewer-token"] = cached.token },
+		timeout_ms = 1500,
+	}, function(res)
+		if res.status == 200 then
+			cb(cached, nil)
+		else
+			workspaceEndpoint = nil
+			startFresh()
+		end
+	end)
+end
+
+local function postViewerOpen(ep: WorkspaceEndpoint, viewerId: string, filePath: string, cb: (boolean, boolean, string?) -> ())
+	tern.fetch("http://127.0.0.1:" .. tostring(ep.port) .. "/api/viewers/" .. viewerId .. "/open", {
+		method = "POST",
+		headers = {
+			["content-type"] = "application/json",
+			["x-bioviewer-token"] = ep.token,
+		},
+		body = tern.json.encode({ file = filePath }),
+		timeout_ms = 3000,
+	}, function(res)
+		if res.status ~= 200 then
+			cb(false, false, "BioViewer rejected file open (" .. tostring(res.status) .. ").")
+			return
+		end
+		local ok, decoded = pcall(tern.json.decode, res.body)
+		if not ok or type(decoded) ~= "table" then
+			cb(false, false, "Invalid BioViewer response.")
+			return
+		end
+		cb(true, decoded.active == true, nil)
+	end)
+end
+
+-- Window half coordinates per-host workspace server, file opens, and remote
+-- browser-block navigation on the file's source host.
 tern.on("message", function(ev: HostMessage, _cx)
 	if type(ev.data) ~= "table" then
 		return nil
 	end
 	local op = ev.data.op
+	if op == "open" then
+		local path = ev.data.file
+		if type(path) ~= "string" or path == "" then
+			return { error = "Missing file path." }
+		end
+		local existingViewer = if type(ev.data.viewer) == "string" and ev.data.viewer ~= ""
+			then ev.data.viewer
+			else nil
+		ensureWorkspaceServer(function(ep, err)
+			if ep == nil then
+				ev:reply({ error = err or "Could not start BioViewer." })
+				return
+			end
+			if existingViewer ~= nil then
+				-- Check whether the existing viewer is still actively polling before reusing it.
+				tern.fetch("http://127.0.0.1:" .. tostring(ep.port) .. "/api/viewers/" .. existingViewer .. "/status", {
+					headers = { ["x-bioviewer-token"] = ep.token },
+					timeout_ms = 2000,
+				}, function(statusRes)
+					local isAlive = false
+					if statusRes.status == 200 then
+						local ok, decoded = pcall(tern.json.decode, statusRes.body)
+						isAlive = ok and type(decoded) == "table" and decoded.active == true
+					end
+					if isAlive then
+						postViewerOpen(ep, existingViewer, path, function(ok, _active, openErr)
+							if not ok then
+								ev:reply({ error = openErr or "Could not open file in BioViewer." })
+							else
+								ev:reply({ reused = true, port = ep.port, token = ep.token, viewerId = existingViewer })
+							end
+						end)
+					else
+						local freshId = nextViewerId()
+						postViewerOpen(ep, freshId, path, function(ok, _active, openErr)
+							if not ok then
+								ev:reply({ error = openErr or "Could not open file in BioViewer." })
+							else
+								ev:reply({ reused = false, port = ep.port, token = ep.token, viewerId = freshId })
+							end
+						end)
+					end
+				end)
+				return
+			end
+			local freshId = nextViewerId()
+			postViewerOpen(ep, freshId, path, function(ok, _active, openErr)
+				if not ok then
+					ev:reply({ error = openErr or "Could not open file in BioViewer." })
+				else
+					ev:reply({ reused = false, port = ep.port, token = ep.token, viewerId = freshId })
+				end
+			end)
+		end)
+		return nil
+	end
+
 	if op == "serve" then
 		local path = ev.data.file
 		if type(path) ~= "string" or path == "" then

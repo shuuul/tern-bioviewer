@@ -174,6 +174,71 @@ test("viewer assets negotiate brotli/gzip compression and support HEAD", async (
   const headRes = await call({ port: endpoint.port, path: "/assets/app.css", method: "HEAD" });
   assert.equal(headRes.status, 200);
   assert.equal(headRes.body.length, 0);
+
+  const immutableRes = await call({
+    port: endpoint.port,
+    path: "/assets/app.css?v=abc123",
+    headers: { "accept-encoding": "br" },
+  });
+  assert.equal(immutableRes.status, 200);
+  assert.equal(immutableRes.headers["cache-control"], "public, max-age=31536000, immutable");
+  assert.equal(immutableRes.headers["content-encoding"], "br");
+  assert.deepEqual(brotliDecompressSync(immutableRes.body), rawRes.body);
+});
+
+test("workspace mode reuses one server and delivers files over long-poll per viewer", async (t) => {
+  const wsDir = join(dataDir, "workspace-test");
+  const env = { ...process.env, BIOVIEWER_PORT: "0", BIOVIEWER_SAVE_DIR: saveDir };
+  const first = launch({ mode: "workspace", dataDir: wsDir }, env);
+  assert.equal(first.status, 0, first.stderr);
+  const ep1 = JSON.parse(first.stdout);
+  t.after(async () => {
+    await call({ ...ep1, path: "/api/shutdown", method: "POST" }).catch(() => {});
+  });
+
+  // Second launch reuses the exact same server port and token.
+  const second = launch({ mode: "workspace", dataDir: wsDir }, env);
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(JSON.parse(second.stdout), ep1);
+
+  // Queue first file before viewer connects; /next drains it immediately.
+  const open1 = await call({
+    ...ep1,
+    path: "/api/viewers/v1/open",
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ file: smallFile }),
+  });
+  assert.equal(open1.status, 200);
+  const open1Body = JSON.parse(open1.body);
+  assert.equal(open1Body.ok, true);
+  assert.equal(open1Body.active, false);
+
+  const next1 = await call({ ...ep1, path: "/api/viewers/v1/next" });
+  assert.equal(next1.status, 200);
+  const files1 = JSON.parse(next1.body).files;
+  assert.equal(files1.length, 1);
+  assert.equal(files1[0].label, "small test");
+
+  const fetched = await call({ ...ep1, path: `/file/${files1[0].id}?gzip=1` });
+  assert.equal(fetched.status, 200);
+  assert.deepEqual(fetched.body, smallBytes);
+
+  // Start a parked long-poll, then push a second file and confirm active=true & immediate delivery.
+  const waiting = call({ ...ep1, path: "/api/viewers/v1/next" });
+  await new Promise((r) => setTimeout(r, 80));
+  const open2 = await call({
+    ...ep1,
+    path: "/api/viewers/v1/open",
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ file: smallFile }),
+  });
+  assert.equal(open2.status, 200);
+  assert.equal(JSON.parse(open2.body).active, true);
+  const next2 = await waiting;
+  assert.equal(next2.status, 200);
+  assert.equal(JSON.parse(next2.body).files.length, 1);
 });
 
 test("missing and non-regular source files fail with HTTP errors", async (t) => {

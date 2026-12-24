@@ -1,9 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
-import { Studio } from "@molstudio/react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MolStudio } from "@molstudio/core";
+import { StudioWorkspace, type StudioWorkspaceHandle, type WorkspaceTabSpec } from "@molstudio/react";
 import { useTheme } from "./hooks/useTheme";
-import { loadPreview, reportPreview, saveFile } from "./services/preview";
+import {
+  createHostFileProvider,
+  loadFileIntoStudio,
+  pollNextFiles,
+  reportPreview,
+  saveFile,
+  type QueuedFile,
+} from "./services/preview";
 import { createStudioOptions } from "./services/studioEngines";
-import { apiFetch, apiUrl } from "./shared/token";
+import { apiFetch, apiUrl, VIEWER_ID } from "./shared/token";
 
 const HEARTBEAT_MS = 20_000;
 const SHUTDOWN_DELAY_MS = 3_000;
@@ -11,21 +19,93 @@ const SHUTDOWN_DELAY_MS = 3_000;
 export function App() {
   const theme = useTheme();
   const [customColors, setCustomColors] = useState<string[]>([]);
-  const [loadingStatus, setLoadingStatus] = useState<string | null>("Starting BioViewer…");
+  const [loadingStatus, setLoadingStatus] = useState<string | null>(
+    VIEWER_ID ? null : "Starting BioViewer…",
+  );
   const studioOptions = useMemo(() => createStudioOptions(), []);
+  const fileProvider = useMemo(() => createHostFileProvider(), []);
+  const workspaceRef = useRef<StudioWorkspaceHandle>(null);
 
+  // Active MolStudio instance (the active tab in <StudioWorkspace>). Incoming
+  // files from Tern always load into whichever BioViewer tab is currently active.
+  const activeStudioRef = useRef<MolStudio | null>(null);
+  const activeTabRef = useRef<WorkspaceTabSpec | null>(null);
+  const studioReadyWaitersRef = useRef<Array<(studio: MolStudio) => void>>([]);
+  const loadChainRef = useRef<Promise<void>>(Promise.resolve());
+  const singleFileLoadedRef = useRef(false);
+
+  const waitForActiveStudio = useCallback((): Promise<MolStudio> => {
+    if (activeStudioRef.current) return Promise.resolve(activeStudioRef.current);
+    return new Promise((resolve) => {
+      studioReadyWaitersRef.current.push(resolve);
+    });
+  }, []);
+
+  const notifyStudioReady = useCallback((studio: MolStudio) => {
+    activeStudioRef.current = studio;
+    const waiters = studioReadyWaitersRef.current.splice(0);
+    for (const resolve of waiters) resolve(studio);
+  }, []);
+
+  const enqueueLoad = useCallback(
+    (fileEndpoint: string, fallbackTitle?: string) => {
+      loadChainRef.current = loadChainRef.current.then(async () => {
+        try {
+          if (fallbackTitle) setLoadingStatus(`Downloading ${fallbackTitle}…`);
+          const studio = await waitForActiveStudio();
+          await loadFileIntoStudio(studio, fileEndpoint, setLoadingStatus);
+          setLoadingStatus(null);
+          await reportPreview(null);
+        } catch (error: unknown) {
+          setLoadingStatus(null);
+          await reportPreview(error).catch(console.error);
+        }
+      });
+    },
+    [waitForActiveStudio],
+  );
+
+  // Long-poll loop for workspace mode: receives new files pushed from Tern
+  // into this Browser Block without reloading the page.
+  useEffect(() => {
+    if (!VIEWER_ID) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    const loop = async () => {
+      while (!cancelled) {
+        try {
+          const files: QueuedFile[] = await pollNextFiles(VIEWER_ID, controller.signal);
+          for (const file of files) {
+            enqueueLoad(`/file/${encodeURIComponent(file.id)}?gzip=1`, file.label);
+          }
+        } catch (error) {
+          if (cancelled || controller.signal.aborted) break;
+          console.error(error);
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+    };
+    void loop();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [enqueueLoad]);
+
+  // Keepalive heartbeat, graceful single-file shutdown, and pinch/gesture isolation.
   useEffect(() => {
     const heartbeat = window.setInterval(() => {
       void apiFetch("/api/ping").catch(() => {});
     }, HEARTBEAT_MS);
 
-    // Delayed shutdown frees serve.mjs shortly after closing the Browser block,
-    // while Cmd+R reloads cancel the timer on the very next GET /.
+    // Only single-file previews shut down on close; shared workspace servers stay
+    // alive across Tern tabs so browser disk cache and instant reuse keep working.
     const onPageHide = () => {
-      navigator.sendBeacon?.(apiUrl(`/api/shutdown?delay=${SHUTDOWN_DELAY_MS}`));
+      if (!VIEWER_ID) {
+        navigator.sendBeacon?.(apiUrl(`/api/shutdown?delay=${SHUTDOWN_DELAY_MS}`));
+      }
     };
 
-    // Keep trackpad pinch/gesture zoom inside the 3D canvas instead of zooming HTML DOM.
     const preventPageZoom = (event: Event) => {
       event.preventDefault();
     };
@@ -46,27 +126,41 @@ export function App() {
     };
   }, []);
 
+  const handleTabReady = useCallback(
+    (tab: WorkspaceTabSpec, studio: MolStudio) => {
+      activeTabRef.current = tab;
+      notifyStudioReady(studio);
+      if (!VIEWER_ID && !singleFileLoadedRef.current) {
+        singleFileLoadedRef.current = true;
+        enqueueLoad("/file?gzip=1");
+      }
+    },
+    [enqueueLoad, notifyStudioReady],
+  );
+
+  const handleActiveStudioChange = useCallback(
+    (studio: MolStudio | null, tab: WorkspaceTabSpec | null) => {
+      activeTabRef.current = tab;
+      if (studio) {
+        notifyStudioReady(studio);
+      } else {
+        activeStudioRef.current = null;
+      }
+    },
+    [notifyStudioReady],
+  );
+
   return (
     <div className="bv-root">
-      <Studio
+      <StudioWorkspace
+        ref={workspaceRef}
         theme={theme}
         customColors={customColors}
         onCustomColorsChange={setCustomColors}
+        fileProvider={fileProvider}
         studioOptions={studioOptions}
-        onReady={(studio) => {
-          void loadPreview(studio, setLoadingStatus)
-            .then(
-              () => {
-                setLoadingStatus(null);
-                return reportPreview(null);
-              },
-              (error: unknown) => {
-                setLoadingStatus(null);
-                return reportPreview(error);
-              },
-            )
-            .catch(console.error);
-        }}
+        onTabReady={handleTabReady}
+        onActiveStudioChange={handleActiveStudioChange}
         onError={(error) => {
           setLoadingStatus(null);
           void reportPreview(error).catch(console.error);

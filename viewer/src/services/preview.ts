@@ -1,9 +1,15 @@
 import type { MolStudio, StructureFormat, VolumeFormat } from "@molstudio/core";
-import type { SaveFile } from "@molstudio/react";
-import { apiFetch } from "../shared/token";
+import type { HostFileProvider, HostFsListing, SaveFile } from "@molstudio/react";
+import { apiFetch, VIEWER_ID } from "../shared/token";
 import { parseCmmMarkerSets } from "./cmmMarkers";
 
 const BINARY_VOLUME_FORMATS = new Set<string>(["ccp4", "dsn6", "cube", "dx", "dscif", "mtz"]);
+
+export interface QueuedFile {
+  id: string;
+  format: string;
+  label: string;
+}
 
 async function responseError(response: Response, action: string): Promise<Error> {
   const body = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -46,12 +52,13 @@ function trackStream(
   );
 }
 
-export async function loadPreview(
+export async function loadFileIntoStudio(
   studio: MolStudio,
+  filePath: string,
   onProgress?: (status: string) => void,
-): Promise<void> {
+): Promise<string> {
   onProgress?.("Downloading file…");
-  const response = await apiFetch("/file?gzip=1");
+  const response = await apiFetch(filePath);
   if (!response.ok) throw await responseError(response, "Could not read file");
 
   const format = response.headers.get("x-file-format");
@@ -83,12 +90,12 @@ export async function loadPreview(
       label,
       format: format as VolumeFormat,
     });
-    return;
+    return label;
   }
 
   if (format === "sfcif") {
     await studio.loadVolume({ data: await data.text(), label, format: "sfcif" });
-    return;
+    return label;
   }
 
   if (format === "bcif") {
@@ -97,7 +104,7 @@ export async function loadPreview(
       label,
       format: "mmcif",
     });
-    return;
+    return label;
   }
 
   if (format === "pse") {
@@ -105,7 +112,7 @@ export async function loadPreview(
       data: new Uint8Array(await data.arrayBuffer()),
       label,
     });
-    return;
+    return label;
   }
 
   const text = await data.text();
@@ -113,19 +120,46 @@ export async function loadPreview(
     for (const markerSet of parseCmmMarkerSets(text, label)) {
       await studio.loadMarkers(markerSet);
     }
-    return;
+    return label;
   }
   await studio.loadStructure({ data: text, label, format: format as StructureFormat });
+  return label;
+}
+
+export async function pollNextFiles(viewerId: string, signal: AbortSignal): Promise<QueuedFile[]> {
+  const response = await apiFetch(`/api/viewers/${encodeURIComponent(viewerId)}/next`, { signal });
+  if (!response.ok) throw await responseError(response, "Could not poll viewer queue");
+  const payload = (await response.json()) as { files?: QueuedFile[] };
+  return Array.isArray(payload.files) ? payload.files : [];
 }
 
 export async function reportPreview(error: unknown): Promise<void> {
   const message = error === null ? null : error instanceof Error ? error.message : String(error);
-  const result = await apiFetch("/api/state", {
+  const statePath = VIEWER_ID ? `/api/state?viewer=${encodeURIComponent(VIEWER_ID)}` : "/api/state";
+  const result = await apiFetch(statePath, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ loaded: message === null, error: message }),
   });
   if (!result.ok) throw await responseError(result, "Could not report preview status");
+}
+
+export function createHostFileProvider(): HostFileProvider | undefined {
+  if (!VIEWER_ID) return undefined;
+  return {
+    label: "Host",
+    async listDir(dirPath?: string, signal?: AbortSignal): Promise<HostFsListing> {
+      const query = dirPath ? `/api/fs/ls?path=${encodeURIComponent(dirPath)}` : "/api/fs/ls";
+      const response = await apiFetch(query, { signal });
+      if (!response.ok) throw await responseError(response, "Could not list host directory");
+      return (await response.json()) as HostFsListing;
+    },
+    async readFile(filePath: string, signal?: AbortSignal): Promise<Uint8Array> {
+      const response = await apiFetch(`/api/fs/file?path=${encodeURIComponent(filePath)}`, { signal });
+      if (!response.ok) throw await responseError(response, "Could not read host file");
+      return new Uint8Array(await response.arrayBuffer());
+    },
+  };
 }
 
 export const saveFile: SaveFile = async (file, filename) => {

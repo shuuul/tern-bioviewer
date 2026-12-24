@@ -1,11 +1,18 @@
-// One source file per loopback server. Tern forwards HTTP to the WebView
-// over its existing remote connection.
+// Loopback HTTP server for BioViewer.
+//
+// Two modes:
+//   - Single-file mode (BIOVIEWER_FILE set): serves one file fixed at launch
+//     (used by standalone transport and legacy fallback blocks).
+//   - Shared workspace mode (BIOVIEWER_MODE=workspace): one long-lived server
+//     per host on a stable loopback port (default 47831) so browser disk cache
+//     reuses fingerprinted app.js/app.css across opens and Tern tabs, while
+//     multiple Browser-block viewers receive new files live over long-poll.
 import { createServer } from "node:http";
-import { constants } from "node:fs";
-import { mkdir, open, writeFile } from "node:fs/promises";
-import { basename, extname, isAbsolute, resolve, join, sep } from "node:path";
+import { constants, existsSync, readFileSync } from "node:fs";
+import { mkdir, open, readdir, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, resolve, join, sep } from "node:path";
 import { homedir } from "node:os";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { constants as zlibConstants, createBrotliCompress, createGzip } from "node:zlib";
@@ -14,12 +21,22 @@ const DIST = fileURLToPath(new URL("../viewer/dist", import.meta.url));
 const ASSETS = join(DIST, "assets");
 const SAVE_DIR = process.env.BIOVIEWER_SAVE_DIR ||
   join(process.env.TERN_PLUGIN_DATA || join(homedir(), ".local/state/tern/plugin-data/bioviewer"), "exports");
-const PORT = Number(process.env.BIOVIEWER_PORT || 0);
+const WORKSPACE_MODE = process.env.BIOVIEWER_MODE === "workspace";
+const PREFERRED_PORT = Number(process.env.BIOVIEWER_PORT || (WORKSPACE_MODE ? 47831 : 0));
 const PREVIEW_IDLE_MS = Number(process.env.BIOVIEWER_PREVIEW_IDLE_MS || 0);
 const TOKEN = process.env.BIOVIEWER_TOKEN || randomBytes(16).toString("hex");
 const FILE_GZIP_MIN_BYTES = 16 * 1024;
 const ASSET_COMPRESS_MIN_BYTES = 1024;
+const LONG_POLL_MS = 25_000;
 const COMPRESSIBLE_ASSET_EXTS = new Set([".html", ".js", ".css", ".wasm", ".svg"]);
+
+const BUILD_HASH = (() => {
+  try {
+    return createHash("sha256").update(readFileSync(join(DIST, "index.html"))).digest("hex").slice(0, 12);
+  } catch {
+    return "dev";
+  }
+})();
 
 const FORMATS = new Map(Object.entries({
   pdb: "pdb", ent: "pdb", cif: "mmcif", mmcif: "mmcif", mcif: "mmcif", bcif: "bcif",
@@ -42,22 +59,64 @@ const MIME_TYPES = {
   ".ttf": "font/ttf",
 };
 
-const filePath = process.env.BIOVIEWER_FILE;
-if (!filePath || !isAbsolute(filePath)) {
-  console.error("bioviewer-server: BIOVIEWER_FILE must be an absolute file path");
-  process.exit(1);
+function describeFile(filePath) {
+  if (typeof filePath !== "string" || !isAbsolute(filePath)) {
+    return { error: "File path must be absolute" };
+  }
+  const fileName = basename(filePath);
+  const alreadyGzipped = extname(fileName).toLowerCase() === ".gz";
+  const name = alreadyGzipped ? fileName.slice(0, -3) : fileName;
+  const isSfCif = name.toLowerCase().endsWith(".sf.cif");
+  const extension = isSfCif ? ".sf.cif" : extname(name);
+  const format = isSfCif ? "sfcif" : FORMATS.get(extension.slice(1).toLowerCase());
+  if (!format) {
+    return { error: `unsupported file type: ${fileName}` };
+  }
+  const label = name.slice(0, -extension.length);
+  return { path: filePath, format, label, alreadyGzipped };
 }
-const fileName = basename(filePath);
-const alreadyGzipped = extname(fileName).toLowerCase() === ".gz";
-const name = alreadyGzipped ? fileName.slice(0, -3) : fileName;
-const isSfCif = name.toLowerCase().endsWith(".sf.cif");
-const extension = isSfCif ? ".sf.cif" : extname(name);
-const format = isSfCif ? "sfcif" : FORMATS.get(extension.slice(1).toLowerCase());
-if (!format) {
-  console.error(`bioviewer-server: unsupported file type: ${fileName}`);
-  process.exit(1);
+
+let singleFile = null;
+if (!WORKSPACE_MODE) {
+  const filePath = process.env.BIOVIEWER_FILE;
+  const info = describeFile(filePath);
+  if (info.error) {
+    console.error(`bioviewer-server: ${info.error}`);
+    process.exit(1);
+  }
+  singleFile = info;
 }
-const label = name.slice(0, -extension.length);
+
+// Workspace mode registries: strictly allowlisted file IDs and per-viewer queues.
+let nextFileSeq = 0;
+const registeredFiles = new Map();
+/** @type {Map<string, { queue: any[], waiter: ((files: any[]) => void) | null, lastSeen: number, state: { loaded: boolean, error: string | null } }>} */
+const viewers = new Map();
+
+function getOrCreateViewer(viewerId) {
+  let viewer = viewers.get(viewerId);
+  if (!viewer) {
+    viewer = { queue: [], waiter: null, lastSeen: Date.now(), state: { loaded: false, error: null } };
+    viewers.set(viewerId, viewer);
+  }
+  return viewer;
+}
+
+function enqueueForViewer(viewerId, fileInfo) {
+  const id = `f${++nextFileSeq}-${randomBytes(6).toString("hex")}`;
+  registeredFiles.set(id, fileInfo);
+  const entry = { id, format: fileInfo.format, label: fileInfo.label };
+  const viewer = getOrCreateViewer(viewerId);
+  const active = viewer.waiter !== null || (Date.now() - viewer.lastSeen < 35_000 && viewer.state.loaded);
+  if (viewer.waiter) {
+    const wake = viewer.waiter;
+    viewer.waiter = null;
+    wake([entry]);
+  } else {
+    viewer.queue.push(entry);
+  }
+  return { entry, active };
+}
 
 let previewExpiry;
 let shutdownTimer;
@@ -141,6 +200,60 @@ async function sendFile(req, res, path, headers) {
   }
 }
 
+async function sendAsset(req, res, assetPath, url) {
+  const ext = extname(assetPath);
+  const immutable = url.searchParams.has("v");
+  const cacheControl = immutable ? "public, max-age=31536000, immutable" : "public, max-age=3600";
+  const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+
+  // Serve build-time precompressed .br / .gz directly (0 ms CPU + exact Content-Length).
+  const accept = String(req.headers["accept-encoding"] || "").toLowerCase();
+  if (COMPRESSIBLE_ASSET_EXTS.has(ext)) {
+    if (/\bbr\b/.test(accept) && existsSync(`${assetPath}.br`)) {
+      return await sendFile(req, res, `${assetPath}.br`, () => ({
+        compress: null,
+        "content-type": contentType,
+        "content-encoding": "br",
+        vary: "accept-encoding",
+        "cache-control": cacheControl,
+      }));
+    }
+    if (/\bgzip\b/.test(accept) && existsSync(`${assetPath}.gz`)) {
+      return await sendFile(req, res, `${assetPath}.gz`, () => ({
+        compress: null,
+        "content-type": contentType,
+        "content-encoding": "gzip",
+        vary: "accept-encoding",
+        "cache-control": cacheControl,
+      }));
+    }
+  }
+
+  return await sendFile(req, res, assetPath, (size) => {
+    const encoding = negotiateAssetEncoding(req, ext, size);
+    return {
+      compress: encoding,
+      "content-type": contentType,
+      "cache-control": cacheControl,
+      ...(encoding ? { "content-encoding": encoding, vary: "accept-encoding" } : {}),
+    };
+  });
+}
+
+async function streamRegisteredFile(req, res, fileInfo, url) {
+  return await sendFile(req, res, fileInfo.path, (size) => {
+    const gzip = !fileInfo.alreadyGzipped && url.searchParams.get("gzip") === "1" && size >= FILE_GZIP_MIN_BYTES;
+    return {
+      compress: gzip ? "gzip" : null,
+      "content-type": "application/octet-stream",
+      "cache-control": "no-store",
+      "x-file-format": fileInfo.format,
+      "x-file-label": encodeURIComponent(fileInfo.label),
+      "x-file-gzipped": fileInfo.alreadyGzipped || gzip ? "1" : "0",
+    };
+  });
+}
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
@@ -160,42 +273,37 @@ const server = createServer(async (req, res) => {
     if ((req.method === "GET" || req.method === "HEAD") && path.startsWith("/assets/")) {
       renewPreview();
       const asset = resolve(DIST, "." + decodeURIComponent(path));
-      if (!asset.startsWith(ASSETS + sep)) return json(res, 403, { error: "Invalid asset path" });
-      const ext = extname(asset);
-      return await sendFile(req, res, asset, (size) => {
-        const encoding = negotiateAssetEncoding(req, ext, size);
-        return {
-          compress: encoding,
-          "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
-          "cache-control": "public, max-age=3600",
-          ...(encoding ? { "content-encoding": encoding, vary: "accept-encoding" } : {}),
-        };
-      });
+      if (!asset.startsWith(ASSETS + sep) || asset.endsWith(".br") || asset.endsWith(".gz")) {
+        return json(res, 403, { error: "Invalid asset path" });
+      }
+      return await sendAsset(req, res, asset, url);
     }
 
     const authorized = url.searchParams.get("token") === TOKEN || req.headers["x-bioviewer-token"] === TOKEN;
     if (!authorized) return json(res, 403, { error: "Invalid token" });
 
-    if (req.method === "GET" && path === "/file") {
+    if (req.method === "GET" && path === "/file" && singleFile) {
       renewPreview();
-      return await sendFile(req, res, filePath, (size) => {
-        const gzip = !alreadyGzipped && url.searchParams.get("gzip") === "1" && size >= FILE_GZIP_MIN_BYTES;
-        return {
-          compress: gzip ? "gzip" : null,
-          "content-type": "application/octet-stream",
-          "cache-control": "no-store",
-          "x-file-format": format,
-          "x-file-label": encodeURIComponent(label),
-          "x-file-gzipped": alreadyGzipped || gzip ? "1" : "0",
-        };
-      });
+      return await streamRegisteredFile(req, res, singleFile, url);
+    }
+    if (req.method === "GET" && path.startsWith("/file/")) {
+      renewPreview();
+      const fileId = path.slice("/file/".length);
+      const fileInfo = registeredFiles.get(fileId);
+      if (!fileInfo) return json(res, 404, { error: "Unknown file id" });
+      return await streamRegisteredFile(req, res, fileInfo, url);
     }
     if (req.method === "GET" && path === "/api/ping") {
       renewPreview();
-      return json(res, 200, { ok: true, version: 1 });
+      return json(res, 200, { ok: true, version: 1, ...(WORKSPACE_MODE ? { mode: "workspace", buildHash: BUILD_HASH } : {}) });
     }
     if (req.method === "GET" && path === "/api/state") {
       renewPreview();
+      const viewerId = url.searchParams.get("viewer");
+      if (viewerId) {
+        const viewer = viewers.get(viewerId);
+        return json(res, 200, viewer ? viewer.state : { loaded: false, error: null });
+      }
       return json(res, 200, loadState);
     }
     if (req.method === "POST" && path === "/api/state") {
@@ -204,9 +312,102 @@ const server = createServer(async (req, res) => {
       if (typeof state?.loaded !== "boolean" || (state.error !== null && typeof state.error !== "string")) {
         return json(res, 400, { error: "Invalid load state" });
       }
-      loadState = { loaded: state.loaded, error: state.error };
+      const viewerId = url.searchParams.get("viewer");
+      if (viewerId) {
+        const viewer = getOrCreateViewer(viewerId);
+        viewer.lastSeen = Date.now();
+        viewer.state = { loaded: state.loaded, error: state.error };
+      } else {
+        loadState = { loaded: state.loaded, error: state.error };
+      }
       return json(res, 200, { ok: true });
     }
+
+    // Workspace multi-viewer file dispatch + long-poll delivery.
+    const viewerMatch = /^\/api\/viewers\/([A-Za-z0-9_-]+)\/(open|next|status)$/.exec(path);
+    if (viewerMatch && WORKSPACE_MODE) {
+      renewPreview();
+      const [, viewerId, action] = viewerMatch;
+      if (req.method === "POST" && action === "open") {
+        const payload = JSON.parse((await readBody(req)).toString("utf8"));
+        const info = describeFile(payload?.file);
+        if (info.error) return json(res, 400, { error: info.error });
+        const { entry, active } = enqueueForViewer(viewerId, info);
+        return json(res, 200, { ok: true, file: entry, active });
+      }
+      if (req.method === "GET" && action === "status") {
+        const viewer = viewers.get(viewerId);
+        const active = Boolean(viewer && (viewer.waiter !== null || Date.now() - viewer.lastSeen < 35_000));
+        return json(res, 200, { active, state: viewer ? viewer.state : { loaded: false, error: null } });
+      }
+      if (req.method === "GET" && action === "next") {
+        const viewer = getOrCreateViewer(viewerId);
+        viewer.lastSeen = Date.now();
+        if (viewer.queue.length > 0) {
+          const files = viewer.queue.splice(0, viewer.queue.length);
+          return json(res, 200, { files });
+        }
+        // Replace any stale parked waiter for this viewerId.
+        if (viewer.waiter) {
+          viewer.waiter([]);
+          viewer.waiter = null;
+        }
+        const files = await new Promise((resolvePoll) => {
+          let settled = false;
+          const finish = (items) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (viewer.waiter === finish) viewer.waiter = null;
+            resolvePoll(items);
+          };
+          const timer = setTimeout(() => finish([]), LONG_POLL_MS);
+          viewer.waiter = finish;
+          req.once("close", () => finish([]));
+        });
+        viewer.lastSeen = Date.now();
+        if (res.destroyed || res.writableEnded) return;
+        return json(res, 200, { files });
+      }
+    }
+
+    // Host file browser endpoints for MolStudio's built-in Server/Local file picker.
+    if (req.method === "GET" && path === "/api/fs/ls" && WORKSPACE_MODE) {
+      renewPreview();
+      const requested = url.searchParams.get("path");
+      const targetDir = requested && isAbsolute(requested) ? requested : homedir();
+      const dirents = await readdir(targetDir, { withFileTypes: true });
+      const entries = [];
+      for (const entry of dirents) {
+        if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+        const full = join(targetDir, entry.name);
+        if (entry.isDirectory()) {
+          entries.push({ name: entry.name, path: full, kind: "directory" });
+        } else if (entry.isFile()) {
+          const info = await stat(full).catch(() => null);
+          entries.push({ name: entry.name, path: full, kind: "file", ...(info ? { size: info.size } : {}) });
+        }
+      }
+      const parentDir = dirname(targetDir);
+      return json(res, 200, { cwd: targetDir, parent: parentDir === targetDir ? null : parentDir, entries });
+    }
+    if (req.method === "GET" && path === "/api/fs/file" && WORKSPACE_MODE) {
+      renewPreview();
+      const requested = url.searchParams.get("path");
+      if (!requested || !isAbsolute(requested)) return json(res, 400, { error: "Absolute path required" });
+      const alreadyGz = requested.toLowerCase().endsWith(".gz");
+      const acceptGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] || ""));
+      return await sendFile(req, res, requested, (size) => {
+        const useGzip = !alreadyGz && acceptGzip && size >= FILE_GZIP_MIN_BYTES;
+        return {
+          compress: useGzip ? "gzip" : null,
+          "content-type": "application/octet-stream",
+          "cache-control": "no-store",
+          ...(useGzip ? { "content-encoding": "gzip", vary: "accept-encoding" } : {}),
+        };
+      });
+    }
+
     if (req.method === "POST" && path === "/api/save") {
       renewPreview();
       const name = decodeURIComponent(String(req.headers["x-file-name"] || "bioviewer.png"));
@@ -239,16 +440,22 @@ const server = createServer(async (req, res) => {
   }
 });
 
+let retriedEphemeral = false;
 server.on("error", (error) => {
-  console.error(`bioviewer-server: cannot bind 127.0.0.1:${PORT}: ${error.message}`);
+  if (WORKSPACE_MODE && !retriedEphemeral && PREFERRED_PORT !== 0 && error.code === "EADDRINUSE") {
+    retriedEphemeral = true;
+    server.listen(0, "127.0.0.1");
+    return;
+  }
+  console.error(`bioviewer-server: cannot bind 127.0.0.1:${PREFERRED_PORT}: ${error.message}`);
   process.exit(1);
 });
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => process.exit(0));
 }
-server.listen(PORT, "127.0.0.1", () => {
+server.listen(PREFERRED_PORT, "127.0.0.1", () => {
   renewPreview();
   const { port } = server.address();
-  if (process.send) process.send({ ready: true, port, token: TOKEN });
+  if (process.send) process.send({ ready: true, port, token: TOKEN, buildHash: BUILD_HASH });
   console.log(`bioviewer-server listening on 127.0.0.1 port ${port}`);
 });

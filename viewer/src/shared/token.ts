@@ -1,9 +1,12 @@
 /**
- * The launcher returns the server's /api/* and /file token to the block.
- * The block embeds it in the pane URL as ?token=… and every call below
- * carries it back. Pages and /assets stay open so HTML can bootstrap.
+ * URL query parameters injected by the Tern host/window plugin:
+ * - `token`: authenticates /file* and /api/* requests.
+ * - `viewer`: identifies this Browser Block's workspace viewer queue when
+ *   connected to the shared per-host workspace server.
  */
-export const TOKEN = new URLSearchParams(location.search).get("token") ?? "";
+const params = new URLSearchParams(location.search);
+export const TOKEN = params.get("token") ?? "";
+export const VIEWER_ID = params.get("viewer") ?? "";
 
 export function apiUrl(path: string): string {
   const sep = path.includes("?") ? "&" : "?";
