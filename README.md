@@ -91,9 +91,13 @@ BioViewer plugin-data directory.
 
 ## Installation
 
-Use Tern 1.0.1 or later and Node.js 24 or later. BioViewer has been tested
-with a macOS 14+ desktop client and macOS and Linux source hosts. Install the
-same release on the desktop and on each remote source host you want to preview.
+Use Tern 1.0.1 or later on a desktop and Node.js 24 or later. BioViewer has
+been tested with a macOS 14+ desktop client and macOS and Linux source hosts;
+it does not run on iOS or in Tern's web tab, which cannot run host halves.
+Install the same release on the desktop and on each remote source host you
+want to preview. Installing a Tern plugin runs its code with your user's
+access; BioViewer starts a local Node service on loopback with a per-launch
+token.
 
 ### Install a release
 
@@ -110,6 +114,10 @@ The archive includes the Node service and built WebView. For upgrades, add
 `--force` to the install command. The `node.path` file records that machine's
 Node executable for the Tern daemon. Refresh it if the executable moves, or
 set `BIOVIEWER_NODE` in the daemon's environment.
+
+Git installs (`tern plugin install github.com/…`) are not supported: the
+package needs the built WebView and Node service, which the release archive
+ships. Use the archive or build from source below.
 
 ### Build from source
 
@@ -138,12 +146,15 @@ npm run typecheck
 npm run build
 npm test
 npm run verify:gestures
+tern plugin test plugin
 ```
 
 `npm run verify:gestures` drives a live Tern window (`tern --control`) to verify
 URL-bar hiding, outer Tern gesture isolation (`font_size` unchanged), and
 two-finger scroll / pinch (`ctrl+wheel` & WebKit `gesturechange`) / drag
-passthrough into MolStudio's 3D camera.
+passthrough into MolStudio's 3D camera. `tern plugin test plugin` runs the
+headless Tern scenarios in `plugin/tests/` (the package must be loadable;
+shots go to a temporary directory outside the package).
 
 ### Releases
 

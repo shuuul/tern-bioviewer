@@ -1,0 +1,7 @@
+# Opens the BioViewer block from the palette without a file argument and checks
+# the empty-state guidance and block surface role.
+palette "New BioViewer block"
+key Enter
+expect-node "[data-surface='plugin.bioviewer.viewer']"
+plugins expect "Open a supported file"
+shot bioviewer-empty

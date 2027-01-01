@@ -1,3 +1,5 @@
+# min_tern_version is intentionally omitted: Tern before 1.0.8 rejects that key
+# as an unknown field, and the README minimum stays Tern 1.0.1.
 schema = 1
 id = "bioviewer"
 name = "BioViewer"
