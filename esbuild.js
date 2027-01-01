@@ -12,6 +12,7 @@ const DIST = path.join(__dirname, "viewer", "dist");
 const ASSETS_DIR = path.join(DIST, "assets");
 
 const MOLSTUDIO_CORE_WASM = [
+  "molstudio-scene.wasm",
   "molstudio-wasm-engine.wasm",
   "molstudio-metrics.wasm",
   "molstudio-trajectory.wasm",

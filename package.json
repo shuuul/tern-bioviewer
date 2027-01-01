@@ -1,6 +1,6 @@
 {
   "name": "tern-bioviewer",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "license": "MIT",
   "description": "MolStudio file previews for local and remote Tern sessions",
@@ -22,9 +22,9 @@
     "typescript": "^7.1.2"
   },
   "dependencies": {
-    "@molstudio/core": "^0.7.0",
-    "@molstudio/flashvesper": "^0.7.0",
-    "@molstudio/react": "^0.7.0",
+    "@molstudio/core": "^0.8.0",
+    "@molstudio/flashvesper": "^0.8.0",
+    "@molstudio/react": "^0.8.0",
     "molstar": "^5.14.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

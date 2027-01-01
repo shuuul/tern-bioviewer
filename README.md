@@ -22,8 +22,8 @@ preview beside your work and renders it locally.
   stable loopback port with build-time Brotli/gzip precompression, fingerprinted
   immutable asset caching (`app.js`/`app.css`), and streaming gzip (level 6,
   `>=16 KiB`) for data files.
-- **Built-in WASM analysis engines**: Ships all six MolStudio WebAssembly
-  engines and workers (surface/superposition/morph, metrics/volume ops/SASA/
+- **Built-in WASM analysis engines**: Ships all seven MolStudio WebAssembly
+  engines and workers (scene reactor, surface/superposition/morph, metrics/volume ops/SASA/
   Jiggle Fit/waters/pockets, FlashVESPER Mode B map fitting, crystallography
   MTZ/SF-CIF 3D FFT, MD trajectory decoding, and optional DAQ cryo-EM
   validation) alongside publication PNG/TIFF/JPEG, MP4/WebM, 3D geometry, and
@@ -152,7 +152,7 @@ annotated `vMAJOR.MINOR.PATCH` tag for the release commit, then manually run
 the Release workflow from that tag:
 
 ```sh
-gh workflow run release.yml --ref v0.3.0
+gh workflow run release.yml --ref v0.4.0
 ```
 
 The workflow runs the checks and puts one portable archive on a draft GitHub

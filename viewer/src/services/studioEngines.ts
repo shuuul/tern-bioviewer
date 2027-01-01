@@ -24,6 +24,7 @@ export function createStudioOptions(): MolStudioOptions {
     fitToMap: (input, options) => flashVesper.fitToMap!(input, options),
   };
   return {
+    wasm: assetUrl("molstudio-scene.wasm"),
     surfaceEngine: {
       wasmUrl: assetUrl("molstudio-wasm-engine.wasm"),
       makeWorker: moduleWorker("molstudio-worker.js"),
