@@ -158,16 +158,19 @@ shots go to a temporary directory outside the package).
 
 ### Releases
 
-Keep the npm package, lockfile, and Tern manifest versions in sync. Push an
-annotated `vMAJOR.MINOR.PATCH` tag for the release commit, then manually run
-the Release workflow from that tag:
+Keep the npm package, lockfile, and Tern manifest versions in sync. Write the
+release notes in `docs/releases/vMAJOR.MINOR.PATCH.md` following
+[`docs/releases/README.md`](docs/releases/README.md), and commit them with the
+release. Push an annotated `vMAJOR.MINOR.PATCH` tag for the release commit,
+then manually run the Release workflow from that tag:
 
 ```sh
 gh workflow run release.yml --ref v0.4.0
 ```
 
-The workflow runs the checks and puts one portable archive on a draft GitHub
-Release. Review the draft and publish it from GitHub.
+The workflow runs the checks, publishes the notes file as the GitHub Release
+body, and puts one portable archive on a draft GitHub Release. Review the draft
+and publish it from GitHub.
 
 ### Standalone transport
 

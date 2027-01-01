@@ -37,6 +37,11 @@ jobs:
             echo "The tag, npm package, lockfile, and Tern manifest versions must agree." >&2
             exit 1
           fi
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          if [[ ! -s "$notes" ]]; then
+            echo "Write the release notes in $notes before running the workflow." >&2
+            exit 1
+          fi
       - name: Build and package
         run: |
           npm ci --no-audit --no-fund
@@ -52,12 +57,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           asset="$RUNNER_TEMP/bioviewer.tar.gz"
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          title="BioViewer for Tern ${GITHUB_REF_NAME}"
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
             if [[ "$draft" != true ]]; then
               echo "A published release already exists for $GITHUB_REF_NAME." >&2
               exit 1
             fi
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes"
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "$title" --notes-file "$notes"
           fi
           gh release upload "$GITHUB_REF_NAME" "$asset" --clobber
